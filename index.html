@@ -1,0 +1,1676 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>地摊小游戏模拟 · 你的钱是怎么被悄悄骗走的</title>
+<style>
+/* ============================================================
+   0. 设计变量
+   ============================================================ */
+:root{
+  --bg:#0d0a08;
+  --panel:#181310;
+  --panel-2:#1f1815;
+  --line:rgba(255,255,255,.09);
+  --line-2:rgba(255,255,255,.16);
+  --text:#f2ece1;
+  --muted:#9c9184;
+  --red:#d92b1c;
+  --red-deep:#a3160c;
+  --gold:#f5b942;
+  --jade:#3fae86;
+  --paper:#f7efdd;
+  --paper-2:#eee0c4;
+  --ink:#221d18;
+  --coin:#ffd166;
+  --radius:16px;
+  --shadow:0 22px 60px rgba(0,0,0,.55);
+  --font:"PingFang SC","Hiragino Sans GB","Microsoft YaHei","Source Han Sans SC","Noto Sans SC",system-ui,-apple-system,sans-serif;
+}
+
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{
+  font-family:var(--font);
+  color:var(--text);
+  background:
+    radial-gradient(1100px 620px at 12% -8%, #2b1a11 0%, transparent 62%),
+    radial-gradient(900px 520px at 92% -2%, #261014 0%, transparent 58%),
+    radial-gradient(700px 500px at 50% 120%, #16110d 0%, transparent 60%),
+    linear-gradient(180deg,#0d0a08 0%,#100c0a 45%,#080605 100%);
+  background-attachment:fixed;
+  min-height:100vh;
+  -webkit-font-smoothing:antialiased;
+  overflow-x:hidden;
+}
+body::before{
+  content:"";
+  position:fixed; inset:0; pointer-events:none; z-index:0;
+  background-image:repeating-linear-gradient(0deg,rgba(255,255,255,.018) 0 1px,transparent 1px 3px);
+  mix-blend-mode:overlay;
+}
+a{color:inherit;text-decoration:none}
+button{font-family:inherit}
+
+/* ============================================================
+   1. 顶栏
+   ============================================================ */
+.topbar{
+  position:sticky; top:0; z-index:60;
+  display:flex; align-items:center; gap:18px;
+  padding:12px clamp(14px,3vw,28px);
+  background:rgba(13,10,8,.82);
+  backdrop-filter:blur(14px) saturate(1.2);
+  border-bottom:1px solid var(--line);
+}
+.brand{display:flex; align-items:center; gap:10px; flex:0 0 auto}
+.brand-mark{
+  display:grid; place-items:center;
+  width:38px; height:38px; border-radius:10px;
+  background:linear-gradient(160deg,#e43726,#a3160c);
+  color:#ffe9b0; font-weight:900; font-size:19px;
+  box-shadow:0 0 0 1px rgba(255,200,120,.35), 0 6px 18px rgba(217,43,28,.45);
+  letter-spacing:0;
+}
+.brand-text{display:flex; flex-direction:column; line-height:1.1}
+.brand-text b{font-size:16px; letter-spacing:.06em}
+.brand-text small{font-size:9px; letter-spacing:.22em; color:var(--muted)}
+.topnav{display:flex; gap:4px; margin-left:8px}
+.topnav a{
+  padding:7px 12px; border-radius:9px; font-size:13px; color:var(--muted);
+  border:1px solid transparent; transition:.18s;
+}
+.topnav a:hover{color:var(--text); background:rgba(255,255,255,.05)}
+.topnav a.on{color:#ffe0a8; background:rgba(217,43,28,.18); border-color:rgba(217,43,28,.5)}
+.spacer{flex:1}
+
+.wallet{
+  display:flex; align-items:center; gap:10px;
+  padding:6px 8px 6px 12px; border-radius:12px;
+  background:linear-gradient(180deg,rgba(255,255,255,.07),rgba(255,255,255,.02));
+  border:1px solid var(--line-2);
+}
+.wallet .lbl{font-size:11px; color:var(--muted); letter-spacing:.1em}
+.wallet .val{font-size:18px; font-weight:800; color:var(--coin); font-variant-numeric:tabular-nums; min-width:52px; text-align:right}
+.wallet .topup{
+  border:0; cursor:pointer; border-radius:8px; padding:7px 11px; font-size:12px; font-weight:700;
+  background:linear-gradient(180deg,#ffd873,#e8a92c); color:#3a2500;
+  box-shadow:0 3px 0 #a97a13;
+}
+.wallet .topup:active{transform:translateY(2px); box-shadow:0 1px 0 #a97a13}
+.icon-btn{
+  width:36px; height:36px; border-radius:10px; cursor:pointer;
+  background:rgba(255,255,255,.06); border:1px solid var(--line-2); color:var(--text);
+  font-size:15px; display:grid; place-items:center;
+}
+.icon-btn.off{opacity:.42}
+
+/* ============================================================
+   2. 布局容器
+   ============================================================ */
+main{position:relative; z-index:1; max-width:1180px; margin:0 auto; padding:26px clamp(14px,3vw,26px) 60px}
+footer{
+  position:relative; z-index:1; text-align:center; padding:0 20px 40px;
+  font-size:11px; color:#5f574e; line-height:1.9;
+}
+
+/* ============================================================
+   3. 大厅
+   ============================================================ */
+.hero{margin-bottom:26px}
+.hero h1{
+  margin:0 0 8px; font-size:clamp(24px,4vw,36px); letter-spacing:.02em; line-height:1.25;
+  background:linear-gradient(100deg,#fff2d0 10%,#ffc65c 45%,#f2733f 90%);
+  -webkit-background-clip:text; background-clip:text; color:transparent;
+  font-weight:900;
+}
+.hero p{margin:0; color:var(--muted); font-size:13.5px; line-height:1.85; max-width:620px}
+.hero .kbd{
+  display:inline-block; padding:1px 6px; margin:0 2px; border-radius:5px; font-size:12px;
+  background:rgba(255,255,255,.08); border:1px solid var(--line-2); color:#e9dcc4;
+}
+.section-title{
+  display:flex; align-items:center; gap:10px; margin:28px 0 14px;
+  font-size:13px; letter-spacing:.16em; color:#c8bba6; font-weight:700;
+}
+.section-title::after{content:""; flex:1; height:1px; background:linear-gradient(90deg,var(--line-2),transparent)}
+
+.grid-games{display:grid; grid-template-columns:repeat(auto-fill,minmax(268px,1fr)); gap:16px}
+.card{
+  position:relative; overflow:hidden; cursor:pointer;
+  border-radius:var(--radius); border:1px solid var(--line);
+  background:linear-gradient(165deg,#1e1714,#15100d 70%);
+  padding:18px 18px 16px; transition:transform .22s cubic-bezier(.2,.8,.3,1), border-color .22s, box-shadow .22s;
+}
+.card::after{
+  content:""; position:absolute; inset:0; pointer-events:none;
+  background:radial-gradient(320px 140px at 100% 0%,rgba(217,43,28,.22),transparent 70%);
+  opacity:0; transition:.25s;
+}
+.card:hover{transform:translateY(-4px); border-color:rgba(245,185,66,.42); box-shadow:var(--shadow)}
+.card:hover::after{opacity:1}
+.card .emoji{
+  width:46px; height:46px; border-radius:12px; display:grid; place-items:center;
+  font-size:23px; background:rgba(255,255,255,.06); border:1px solid var(--line-2); margin-bottom:12px;
+}
+.card h3{margin:0 0 6px; font-size:17px; letter-spacing:.02em}
+.card p{margin:0 0 14px; font-size:12.5px; color:var(--muted); line-height:1.7; min-height:44px}
+.card .foot{display:flex; align-items:center; gap:8px; flex-wrap:wrap}
+.tag{
+  font-size:10.5px; padding:3px 8px; border-radius:999px; letter-spacing:.06em;
+  background:rgba(255,255,255,.06); border:1px solid var(--line); color:#bfae94;
+}
+.tag.hot{background:rgba(217,43,28,.16); border-color:rgba(217,43,28,.45); color:#ff9f8e}
+.card .go{
+  margin-left:auto; font-size:12px; font-weight:800; color:#ffd06a; letter-spacing:.08em;
+}
+.card.ghost{cursor:default; opacity:.72; border-style:dashed}
+.card.ghost:hover{transform:none; box-shadow:none; border-color:var(--line)}
+.card.ghost .go{color:#7a7062}
+
+/* ============================================================
+   4. 游戏页框架
+   ============================================================ */
+.game-head{display:flex; align-items:flex-end; gap:14px; flex-wrap:wrap; margin-bottom:16px}
+.back{
+  display:inline-flex; align-items:center; gap:6px; font-size:12px; color:var(--muted);
+  padding:6px 10px; border-radius:9px; border:1px solid var(--line); background:rgba(255,255,255,.03);
+}
+.back:hover{color:var(--text); border-color:var(--line-2)}
+.game-head h2{margin:0; font-size:clamp(19px,3vw,26px); letter-spacing:.02em}
+.game-head .sub{font-size:12.5px; color:var(--muted); margin-top:4px; line-height:1.7}
+
+.game-grid{display:grid; grid-template-columns:minmax(0,1.6fr) minmax(316px,1fr); gap:16px; align-items:start}
+@media (max-width:940px){ .game-grid{grid-template-columns:minmax(0,1fr)} }
+
+.panel{
+  border-radius:var(--radius); border:1px solid var(--line);
+  background:linear-gradient(170deg,#1b1512,#14100d);
+  padding:16px;
+}
+.panel-title{font-size:12px; letter-spacing:.14em; color:#c0b39e; font-weight:700; margin:0 0 12px; display:flex; align-items:center; gap:8px}
+
+/* ---------- 摊位纸面 ---------- */
+.board-panel{
+  position:relative; border-radius:14px; padding:14px;
+  background:linear-gradient(160deg,#fdf7e9,#f0e2c6 60%,#e7d6b4);
+  border:5px solid var(--red);
+  box-shadow:0 18px 44px rgba(0,0,0,.5), inset 0 0 0 2px rgba(255,255,255,.6);
+}
+.board-panel::after{
+  content:""; position:absolute; inset:5px; border:1px solid rgba(120,90,50,.22); pointer-events:none; border-radius:8px;
+}
+.board-head{display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:8px}
+.board-head .title{
+  font-size:clamp(13px,2.2vw,17px); font-weight:900; color:var(--red-deep); letter-spacing:.14em;
+  text-shadow:0 1px 0 rgba(255,255,255,.7);
+}
+.board-head .price{
+  font-size:10.5px; font-weight:800; color:#fff; background:var(--red);
+  padding:3px 9px; border-radius:6px; letter-spacing:.08em; white-space:nowrap;
+}
+.board-stage{position:relative; width:100%; max-width:100%; aspect-ratio:1.24 / 1; min-height:300px}
+.board-stage svg.guide{position:absolute; inset:0; width:100%; height:100%; pointer-events:none}
+.cell{
+  position:absolute; transform:translate(-50%,-50%);
+  display:flex; flex-direction:column; align-items:center; justify-content:center;
+  background:#fffdf6; border:1px solid #c9b894; border-radius:5px;
+  color:var(--ink); text-align:center; line-height:1; cursor:pointer;
+  box-shadow:0 1px 0 rgba(0,0,0,.06); transition:box-shadow .16s, background .16s, transform .16s;
+  overflow:hidden;
+}
+.cell .num{font-weight:900; letter-spacing:-.02em; font-size:calc(var(--cw,54px) * .40); color:#17130f; line-height:1}
+.cell .pz{
+  display:flex; flex-direction:column; align-items:center;
+  font-size:calc(var(--cw,54px) * .195); line-height:1.06;
+  margin-top:calc(var(--cw,54px) * .05);
+  color:#3a3128; font-weight:700; letter-spacing:0;
+}
+.cell .pz .ln{display:block; white-space:nowrap; transform:scale(.98)}
+.cell.t-mid .pz{color:#b4520d}
+.cell.t-big{background:linear-gradient(180deg,#fff6d6,#ffe9ae); border-color:#d9a83a}
+.cell.t-big .pz{color:#a4160b}
+.cell.t-big .num{color:#8f1309}
+.cell.t-reroll{background:linear-gradient(180deg,#e9fbf0,#d3f2e1); border-color:#57b98a}
+.cell.t-reroll .pz{color:#1e7350}
+.cell.t-pay{background:linear-gradient(180deg,#f2e3e0,#e4c8c1); border-color:#b4553f}
+.cell.t-pay .pz{color:#8d2a16}
+.cell.t-pay .num{color:#8d2a16}
+.cell.t-unknown{background:repeating-linear-gradient(45deg,#efeae0 0 5px,#e7e1d4 5px 10px); border-style:dashed; border-color:#a89c86}
+.cell.t-unknown .pz{color:#7a7060}
+.cell .idx{position:absolute; top:1px; left:3px; font-size:calc(var(--cw,54px) * .15); color:#a99a80; font-weight:700}
+
+.cell.hop{background:#ffe9a8 !important; transform:translate(-50%,-50%) scale(1.07); z-index:3}
+.cell.start{box-shadow:0 0 0 3px #2f7fd9 inset, 0 6px 16px rgba(47,127,217,.30); z-index:4}
+.cell.active{background:#ffd166 !important; transform:translate(-50%,-50%) scale(1.12); z-index:5}
+.cell.landed{
+  z-index:9; transform:translate(-50%,-50%) scale(1.2);
+  box-shadow:0 0 0 3px #d92b1c, 0 0 26px rgba(255,190,60,.85), 0 10px 26px rgba(0,0,0,.35);
+  animation:pop .5s cubic-bezier(.2,1.6,.4,1);
+}
+@keyframes pop{0%{transform:translate(-50%,-50%) scale(1)}55%{transform:translate(-50%,-50%) scale(1.34)}100%{transform:translate(-50%,-50%) scale(1.2)}}
+.cell.heat{outline:2px dashed rgba(217,43,28,.35); outline-offset:-3px}
+.cell.editing{box-shadow:0 0 0 3px #2f7fd9 inset}
+
+/* 棋盘中央控制区 */
+.board-center{
+  position:absolute; left:50%; top:50%; transform:translate(-50%,-50%);
+  width:60%; max-width:430px; text-align:center;
+  display:flex; flex-direction:column; align-items:center; gap:10px;
+}
+.rules-mini{
+  font-size:clamp(9px,1.35vw,11.5px); color:#6a5c48; line-height:1.75;
+  background:rgba(255,255,255,.55); border:1px dashed rgba(150,120,80,.45);
+  padding:7px 10px; border-radius:8px; letter-spacing:.01em;
+}
+.dice-row{display:flex; gap:clamp(4px,1.1vw,9px); justify-content:center; flex-wrap:nowrap}
+.die{
+  width:clamp(28px,5.2vw,50px); height:clamp(28px,5.2vw,50px);
+  border-radius:22%; background:linear-gradient(160deg,#fffef9,#efe6d2);
+  border:1px solid #bfae8e; box-shadow:0 3px 7px rgba(0,0,0,.18), inset 0 -2px 0 rgba(0,0,0,.07);
+  display:grid; grid-template-columns:repeat(3,1fr); grid-template-rows:repeat(3,1fr);
+  padding:0; gap:0;
+}
+.die i{
+  display:block; justify-self:center; align-self:center;
+  width:70%; height:70%; border-radius:50%; background:#2a2118;
+  opacity:0; transition:opacity .08s;
+}
+.die i.on{opacity:1}
+.die.rolling{animation:shake .18s infinite}
+@keyframes shake{0%{transform:translate(0,0) rotate(0)}33%{transform:translate(-1px,2px) rotate(-6deg)}66%{transform:translate(2px,-1px) rotate(7deg)}100%{transform:translate(0,0) rotate(0)}}
+
+.sum-box{display:flex; align-items:baseline; gap:8px; justify-content:center}
+.sum-box .cap{font-size:clamp(9px,1.3vw,11px); color:#7a6b55; letter-spacing:.14em}
+.sum-box .val{
+  font-size:clamp(24px,4.6vw,40px); font-weight:900; color:var(--red-deep); line-height:1;
+  font-variant-numeric:tabular-nums; text-shadow:0 2px 0 rgba(255,255,255,.7);
+}
+.sum-box .val.idle{color:#c3b49a}
+
+/* ---------- 操作面板 ---------- */
+.dir-row{display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:12px}
+.dir-btn{
+  position:relative; cursor:pointer; padding:13px 10px; border-radius:12px;
+  border:1px solid var(--line-2); background:rgba(255,255,255,.04);
+  color:#d9cdb9; font-size:13.5px; font-weight:800; letter-spacing:.06em; transition:.18s;
+  display:flex; flex-direction:column; align-items:center; gap:4px;
+}
+.dir-btn span.small{font-size:10px; font-weight:600; letter-spacing:.06em; color:#8b8071}
+.dir-btn:hover{background:rgba(255,255,255,.08)}
+.dir-btn.on{
+  background:linear-gradient(180deg,rgba(217,43,28,.28),rgba(217,43,28,.14));
+  border-color:rgba(217,43,28,.75); color:#ffd9cd;
+  box-shadow:0 0 0 1px rgba(217,43,28,.35), 0 8px 20px rgba(217,43,28,.2);
+}
+.dir-btn.on span.small{color:#e8a99c}
+.btn-play{
+  width:100%; cursor:pointer; border:0; border-radius:13px; padding:16px;
+  font-size:16px; font-weight:900; letter-spacing:.16em; color:#2b1500;
+  background:linear-gradient(180deg,#ffdc84,#e9a72a 60%,#d18f14);
+  box-shadow:0 5px 0 #9a6708, 0 12px 26px rgba(233,167,42,.3);
+  transition:transform .1s, box-shadow .1s, filter .2s;
+}
+.btn-play:active{transform:translateY(4px); box-shadow:0 1px 0 #9a6708}
+.btn-play:disabled{filter:grayscale(.7) brightness(.7); cursor:not-allowed; box-shadow:0 5px 0 #4a3308}
+.hint{font-size:11px; color:#8b8071; line-height:1.75; margin-top:10px; text-align:center}
+.hint b{color:#e0c48c}
+
+.result{
+  margin-top:14px; border-radius:12px; padding:13px 14px;
+  border:1px solid var(--line); background:rgba(255,255,255,.035);
+  min-height:74px; display:flex; flex-direction:column; justify-content:center; gap:6px;
+}
+.result .line1{display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:12px; color:#a2988a}
+.result .line1 b{color:#ffd489; font-size:14px}
+.result .prize{font-size:15px; font-weight:900; letter-spacing:.02em}
+.result .prize.win{color:#7ee0ae}
+.result .prize.lose{color:#a49a8b}
+.result .prize.re{color:#89c7ff}
+.result .prize.pay{color:#ff8a6b}
+.result .delta{font-size:12px; font-weight:800}
+.result .delta.up{color:#7ee0ae}
+.result .delta.down{color:#f08a7a}
+
+.hist{margin-top:14px}
+.hist-row{
+  display:grid; grid-template-columns:46px 62px 44px 1fr 58px; gap:6px;
+  font-size:11px; color:#9b9083; padding:6px 4px; border-bottom:1px dashed rgba(255,255,255,.07);
+  align-items:center;
+}
+.hist-row.head{color:#6f665b; letter-spacing:.06em; border-bottom:1px solid var(--line)}
+.hist-row .r{text-align:right}
+.hist-row .p{color:#d8cbb6; font-weight:700; overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+.hist-empty{font-size:11px; color:#6f665b; padding:8px 4px}
+
+/* ---------- 摊主视角 ---------- */
+.bank-section{margin-top:16px}
+.bank-toggle{
+  width:100%; cursor:pointer; text-align:left; display:flex; align-items:center; gap:10px;
+  border-radius:13px; padding:13px 15px; border:1px solid var(--line-2);
+  background:linear-gradient(120deg,#1e1714,#191310); color:var(--text); font-size:13px; font-weight:800; letter-spacing:.04em;
+}
+.bank-toggle .chev{margin-left:auto; transition:.25s; color:var(--muted)}
+.bank-toggle.open .chev{transform:rotate(180deg)}
+.bank-body{display:none; margin-top:12px}
+.bank-body.open{display:block}
+
+.stat-grid{display:grid; grid-template-columns:repeat(auto-fit,minmax(132px,1fr)); gap:10px; margin-bottom:12px}
+.order-input{display:block; width:100%; box-sizing:border-box; margin-top:8px; padding:10px 12px; border-radius:10px;
+  border:1px solid rgba(255,255,255,.14); background:#141210; color:#ffd489;
+  font:600 13px/1.7 ui-monospace,SFMono-Regular,Consolas,monospace; letter-spacing:.05em}
+.order-input:focus{outline:none; border-color:#d9a83a}
+.mini-btn{margin-top:8px; margin-right:8px; padding:8px 14px; border-radius:10px; cursor:pointer;
+  border:1px solid rgba(255,255,255,.16); background:#221d18; color:#e8ddc9; font-weight:700; font-size:13px}
+.mini-btn:hover{background:#2c2620}
+.stat{
+  border-radius:11px; padding:11px 12px; border:1px solid var(--line);
+  background:linear-gradient(170deg,rgba(255,255,255,.05),rgba(255,255,255,.015));
+}
+.stat .k{font-size:10.5px; color:#8b8071; letter-spacing:.08em; margin-bottom:5px}
+.stat .v{font-size:19px; font-weight:900; color:#ffd489; font-variant-numeric:tabular-nums}
+.stat .v.warn{color:#ff9e7a}
+.stat .v.ok{color:#7ee0ae}
+.stat .n{font-size:10px; color:#7a7062; margin-top:3px}
+
+.seg{display:inline-flex; border-radius:9px; overflow:hidden; border:1px solid var(--line-2); margin-bottom:12px}
+.seg button{
+  cursor:pointer; border:0; background:transparent; color:#a2988a; padding:7px 12px; font-size:11.5px; font-weight:700;
+}
+.seg button.on{background:rgba(245,185,66,.18); color:#ffd489}
+
+.tbl-wrap{max-height:340px; overflow:auto; border-radius:10px; border:1px solid var(--line)}
+table.tbl{width:100%; border-collapse:collapse; font-size:11px; font-variant-numeric:tabular-nums}
+table.tbl th{
+  position:sticky; top:0; background:#1c1613; color:#8b8071; font-weight:700; letter-spacing:.05em;
+  padding:7px 6px; text-align:right; border-bottom:1px solid var(--line-2); white-space:nowrap;
+}
+table.tbl th:first-child, table.tbl td:first-child{text-align:left}
+table.tbl td{padding:6px; text-align:right; border-bottom:1px solid rgba(255,255,255,.05); color:#c9bda9}
+table.tbl tr:hover td{background:rgba(255,255,255,.03)}
+table.tbl td.hi{color:#ffd489; font-weight:800}
+table.tbl td.lo{color:#7d7365}
+table.tbl td.big{color:#ff9e7a}
+table.tbl td.re{color:#89c7ff}
+table.tbl td.pay{color:#ff8a6b; font-weight:800}
+
+.note{
+  font-size:11.5px; line-height:1.9; color:#a2988a; margin-top:12px;
+  border-left:2px solid rgba(245,185,66,.5); padding:10px 12px; background:rgba(245,185,66,.05); border-radius:0 10px 10px 0;
+}
+.note b{color:#ffd489}
+.note code{background:rgba(255,255,255,.08); padding:1px 5px; border-radius:4px; color:#e9dcc4; font-size:11px}
+
+.override-row{display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:9px; margin-top:10px}
+.override-row label{display:flex; flex-direction:column; gap:5px; font-size:10.5px; color:#8b8071}
+.override-row select{
+  background:#221b17; color:#e9dcc4; border:1px solid var(--line-2); border-radius:8px; padding:7px 8px; font-size:12px;
+}
+
+/* ---------- 规则卡 ---------- */
+.rules-card{margin-top:16px}
+.rules-card ol{margin:0; padding-left:18px; color:#b9ad9b; font-size:12.5px; line-height:2}
+.rules-card li::marker{color:var(--red); font-weight:800}
+.pay-list{display:grid; grid-template-columns:repeat(auto-fill,minmax(126px,1fr)); gap:7px; margin-top:12px}
+.pay-item{
+  display:flex; align-items:center; gap:7px; font-size:11px; color:#c0b4a2;
+  background:rgba(255,255,255,.04); border:1px solid var(--line); border-radius:8px; padding:6px 9px;
+}
+.pay-item .dot{width:7px; height:7px; border-radius:50%; flex:0 0 auto}
+.pay-item b{color:#ffd489; margin-left:auto; font-variant-numeric:tabular-nums}
+
+/* ============================================================
+   5. 转盘游戏
+   ============================================================ */
+.wheel-wrap{display:flex; flex-direction:column; align-items:center; gap:14px; padding:6px 0 2px}
+.wheel{position:relative; width:min(320px,72vw); aspect-ratio:1/1}
+.wheel .disc{
+  position:absolute; inset:0; border-radius:50%;
+  transition:transform 4.2s cubic-bezier(.16,.85,.06,1);
+  box-shadow:0 0 0 6px #2a201a, 0 0 0 9px #c8a35a, 0 22px 46px rgba(0,0,0,.55);
+}
+.wheel .label{
+  position:absolute; left:0; top:50%; width:100%; height:1.7em; margin-top:-.85em;
+  padding-left:64%; transform-origin:50% 50%;
+  font-size:11px; line-height:1.7em; font-weight:800; color:#2a1b10; white-space:nowrap;
+}
+.wheel .hub{
+  position:absolute; left:50%; top:50%; transform:translate(-50%,-50%);
+  width:22%; aspect-ratio:1/1; border-radius:50%;
+  background:radial-gradient(circle at 35% 30%,#fff3cf,#e5b347 60%,#b07d1c);
+  box-shadow:0 0 0 4px #2a201a, 0 6px 18px rgba(0,0,0,.5);
+  display:grid; place-items:center; font-weight:900; color:#4a2f00; font-size:13px; letter-spacing:.08em;
+}
+.pointer{
+  position:absolute; left:50%; top:-6px; transform:translateX(-50%);
+  width:0; height:0; border-left:11px solid transparent; border-right:11px solid transparent;
+  border-top:20px solid #d92b1c; filter:drop-shadow(0 3px 4px rgba(0,0,0,.5)); z-index:5;
+}
+
+/* ============================================================
+   6. 文档页
+   ============================================================ */
+.doc{max-width:820px}
+.doc h2{font-size:20px; margin:30px 0 10px; letter-spacing:.02em; color:#ffe6b8}
+.doc h2:first-child{margin-top:0}
+.doc h3{font-size:14.5px; margin:22px 0 8px; color:#e8d3aa}
+.doc p{font-size:13px; line-height:1.95; color:#b1a696}
+.doc ul,.doc ol{font-size:13px; line-height:1.95; color:#b1a696; padding-left:20px}
+.doc code{background:rgba(255,255,255,.09); padding:1.5px 6px; border-radius:5px; font-size:12px; color:#ffd489; font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.doc pre{
+  background:#100c0a; border:1px solid var(--line-2); border-radius:12px; padding:14px 16px;
+  overflow:auto; font-size:12px; line-height:1.8; color:#cfc3b0; margin:12px 0;
+  font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+}
+.doc pre .c{color:#6f665b}
+.doc pre .k{color:#ff9e7a}
+.doc pre .s{color:#9fd8a0}
+.doc table{width:100%; border-collapse:collapse; font-size:12px; margin:12px 0}
+.doc th{text-align:left; padding:8px 10px; background:rgba(255,255,255,.05); color:#e8d3aa; border-bottom:1px solid var(--line-2); font-weight:700}
+.doc td{padding:8px 10px; border-bottom:1px solid rgba(255,255,255,.06); color:#b1a696; vertical-align:top}
+.doc td code{white-space:nowrap}
+
+/* ============================================================
+   7. Toast
+   ============================================================ */
+#toastLayer{position:fixed; left:50%; bottom:34px; transform:translateX(-50%); z-index:200; display:flex; flex-direction:column; gap:8px; align-items:center; pointer-events:none}
+.toast{
+  padding:10px 18px; border-radius:999px; font-size:13px; font-weight:700;
+  background:rgba(28,22,19,.96); border:1px solid var(--line-2); color:#f2ece1;
+  box-shadow:0 12px 30px rgba(0,0,0,.5); animation:tin .28s ease both;
+  max-width:86vw; text-align:center;
+}
+.toast.warn{border-color:rgba(240,138,122,.6); color:#ffc3b6}
+.toast.win{border-color:rgba(126,224,174,.6); color:#a9f0cb}
+@keyframes tin{from{opacity:0; transform:translateY(10px) scale(.96)}to{opacity:1; transform:none}}
+.toast.out{animation:tout .3s ease forwards}
+@keyframes tout{to{opacity:0; transform:translateY(-6px)}}
+
+@media (max-width:640px){
+  .topbar{gap:8px; padding:10px 12px; flex-wrap:wrap}
+  .brand-text small{display:none}
+  .topnav a{padding:6px 9px; font-size:12px}
+  .wallet .lbl{display:none}
+  .wallet{padding:5px 6px 5px 10px}
+  .wallet .val{font-size:16px; min-width:44px}
+  .wallet .topup{padding:6px 8px; font-size:11px}
+  .board-stage{min-height:0}
+  .board-panel{padding:10px; border-width:4px}
+  .hist-row{grid-template-columns:38px 54px 36px 1fr 48px; font-size:10px}
+  main{padding:16px 12px 48px}
+}
+@media (max-width:520px){
+  .topnav{order:3; width:100%; justify-content:center}
+  .wallet{margin-left:auto}
+  .brand{gap:8px}
+  .brand-mark{width:32px; height:32px; font-size:16px; border-radius:9px}
+  .brand-text b{font-size:14px}
+  .icon-btn{width:32px; height:32px; font-size:13px}
+  .wallet .topup{padding:5px 7px; font-size:10.5px}
+  /* 小屏：只显示数字，靠底色区分奖级，点格子看详情 */
+  .cell .pz{display:none}
+  .cell .num{font-size:calc(var(--cw,40px) * .56)}
+  .board-center{width:74%}
+  .rules-mini{font-size:10px; padding:6px 8px}
+}
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <a class="brand" href="#/">
+    <span class="brand-mark">摊</span>
+    <span class="brand-text"><b>地摊游戏机</b><small>STREET ARCADE</small></span>
+  </a>
+  <nav class="topnav" id="topnav">
+    <a href="#/" data-nav="/">大厅</a>
+    <a href="#/docs" data-nav="/docs">开发接口</a>
+  </nav>
+  <div class="spacer"></div>
+  <div class="wallet">
+    <span class="lbl">游戏币</span>
+    <span class="val" id="walletVal">0</span>
+    <button class="topup" id="topupBtn">补币 +200</button>
+  </div>
+  <button class="icon-btn" id="soundBtn" title="音效开关">🔊</button>
+</header>
+
+<main id="app"></main>
+
+<footer>
+  娱乐向复刻 · 游戏币仅为页面内虚拟积分，不涉及真实货币、真实奖品与任何兑付<br>
+  摊位规则与牌面参考自用户提供的实拍图
+</footer>
+
+<div id="toastLayer"></div>
+
+<script>
+/* ================================================================
+   地摊游戏机 · 单文件内核
+   ----------------------------------------------------------------
+   目录
+     0. 小工具
+     1. 音效
+     2. 钱包
+     3. Toast
+     4. 内核：注册表 / 路由 / ctx
+     5. 视图：大厅
+     6. 视图：文档
+     7. 游戏一：五骰数字跑道
+     8. 游戏二：幸运大转盘
+     9. 启动
+   ================================================================ */
+
+/* ---------------------------------------------------------------
+   0. 小工具
+   --------------------------------------------------------------- */
+const $  = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+
+/** 极简 hyperscript：h('div', {class:'x'}, '文本', h('b',{},'粗')) */
+function h(tag, attrs, ...kids){
+  const el = document.createElement(tag);
+  if (attrs) for (const [k, v] of Object.entries(attrs)){
+    if (v == null || v === false) continue;
+    if (k === 'class') el.className = v;
+    else if (k === 'style' && typeof v === 'object') Object.assign(el.style, v);
+    else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2).toLowerCase(), v);
+    else if (k === 'html') el.innerHTML = v;
+    else el.setAttribute(k, v);
+  }
+  for (const kid of kids.flat()){
+    if (kid == null || kid === false) continue;
+    el.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+  }
+  return el;
+}
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const fmt = n => n.toLocaleString('zh-CN');
+const pct = (x, d = 1) => (x * 100).toFixed(d) + '%';
+
+/* ---------------------------------------------------------------
+   1. 音效（WebAudio 合成，无外部资源）
+   --------------------------------------------------------------- */
+const Sound = {
+  ac: null,
+  enabled: true,
+  _ac(){
+    if (!this.ac){
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return null;
+      this.ac = new AC();
+    }
+    if (this.ac.state === 'suspended') this.ac.resume();
+    return this.ac;
+  },
+  _tone(freq, dur, type = 'sine', gain = .08, slideTo = null){
+    if (!this.enabled) return;
+    const ac = this._ac(); if (!ac) return;
+    const o = ac.createOscillator(), g = ac.createGain();
+    o.type = type; o.frequency.value = freq;
+    if (slideTo) o.frequency.exponentialRampToValueAtTime(slideTo, ac.currentTime + dur);
+    g.gain.setValueAtTime(gain, ac.currentTime);
+    g.gain.exponentialRampToValueAtTime(.0001, ac.currentTime + dur);
+    o.connect(g).connect(ac.destination);
+    o.start(); o.stop(ac.currentTime + dur + .02);
+  },
+  click(){ this._tone(660, .05, 'square', .05) },
+  tick(){ this._tone(920, .035, 'triangle', .035) },
+  roll(){ this._tone(180, .12, 'sawtooth', .05, 120) },
+  win(){ [523, 659, 784, 1046].forEach((f, i) => setTimeout(() => this._tone(f, .18, 'triangle', .07), i * 85)) },
+  big(){ [523, 659, 784, 1046, 1318].forEach((f, i) => setTimeout(() => this._tone(f, .3, 'triangle', .085), i * 90)) },
+  lose(){ this._tone(220, .22, 'sawtooth', .05, 130) },
+  reroll(){ this._tone(700, .1, 'sine', .06, 1100) }
+};
+
+/* ---------------------------------------------------------------
+   2. 钱包（localStorage 持久化 + 订阅）
+   --------------------------------------------------------------- */
+const Wallet = {
+  KEY: 'tanzi.wallet.v1',
+  balance: 0,
+  _subs: [],
+  init(){
+    const raw = localStorage.getItem(this.KEY);
+    const n = Number(raw);
+    this.balance = (raw !== null && Number.isFinite(n) && n >= 0) ? Math.floor(n) : 500;
+    this._flush();
+  },
+  _flush(){
+    localStorage.setItem(this.KEY, String(this.balance));
+    $('#walletVal').textContent = fmt(this.balance);
+    this._subs.forEach(fn => { try { fn(this.balance) } catch(e){} });
+  },
+  get(){ return this.balance },
+  add(n){ this.balance += n; this._flush(); return this.balance },
+  spend(n){
+    if (this.balance < n) return false;
+    this.balance -= n; this._flush(); return true;
+  },
+  onChange(fn){ this._subs.push(fn); return () => { this._subs = this._subs.filter(f => f !== fn) } }
+};
+
+/* ---------------------------------------------------------------
+   3. Toast
+   --------------------------------------------------------------- */
+function toast(msg, kind = ''){
+  const layer = $('#toastLayer');
+  const el = h('div', { class: 'toast ' + kind }, msg);
+  layer.append(el);
+  setTimeout(() => {
+    el.classList.add('out');
+    setTimeout(() => el.remove(), 320);
+  }, 2000);
+}
+
+/* ---------------------------------------------------------------
+   4. 内核：注册表 + 路由 + ctx
+   ---------------------------------------------------------------- */
+const Arcade = {
+  games: [],
+  _current: null,
+
+  /**
+   * 注册一个游戏（这是唯一的扩展入口）
+   * @param {object} def 见 /docs 页面
+   */
+  register(def){
+    if (!def || !def.id || typeof def.mount !== 'function'){
+      console.warn('[Arcade] 游戏注册失败：缺少 id 或 mount', def);
+      return;
+    }
+    if (this.games.some(g => g.id === def.id)){
+      console.warn('[Arcade] 游戏 id 重复：' + def.id);
+      return;
+    }
+    this.games.push(def);
+  },
+  get(id){ return this.games.find(g => g.id === id) },
+
+  /** 为某个游戏构造上下文 */
+  ctxFor(game){
+    const ns = 'tanzi.game.' + game.id + '.';
+    return {
+      game,
+      wallet: {
+        get: () => Wallet.get(),
+        add: n => Wallet.add(n),
+        spend: n => Wallet.spend(n),
+        onChange: fn => Wallet.onChange(fn)
+      },
+      sound: Sound,
+      toast,
+      h, fmt, pct, sleep,
+      rng: {
+        int: (a, b) => a + Math.floor(Math.random() * (b - a + 1)),
+        d6: () => 1 + Math.floor(Math.random() * 6)
+      },
+      store: {
+        get(k, dft){
+          try { const v = localStorage.getItem(ns + k); return v == null ? dft : JSON.parse(v) }
+          catch(e){ return dft }
+        },
+        set(k, v){
+          try { localStorage.setItem(ns + k, JSON.stringify(v)) } catch(e){}
+        }
+      },
+      go: id => { location.hash = '#/g/' + id }
+    };
+  },
+
+  /** 卸载当前游戏（调用它返回的销毁函数） */
+  _unmount(){
+    if (this._current){
+      try { this._current.destroy && this._current.destroy() } catch(e){ console.warn(e) }
+      this._current = null;
+    }
+  },
+
+  /** 把游戏挂到容器上 */
+  mountGame(game, root){
+    const ctx = this.ctxFor(game);
+    let ret = null;
+    try {
+      if (typeof game.init === 'function') game.init(ctx);
+      ret = game.mount(root, ctx);
+    } catch (err){
+      console.error(err);
+      root.innerHTML = '';
+      root.append(h('div', { class: 'panel' },
+        h('p', { class: 'hint' }, '游戏加载失败：' + err.message)));
+      return;
+    }
+    const destroy = typeof ret === 'function' ? ret : (ret && ret.destroy);
+    this._current = {
+      destroy: () => {
+        try { typeof destroy === 'function' && destroy() } catch(e){ console.warn(e) }
+        try { typeof game.unmount === 'function' && game.unmount() } catch(e){ console.warn(e) }
+      }
+    };
+  },
+
+  /* ---------- 路由 ---------- */
+  boot(){
+    Wallet.init();
+    $('#topupBtn').addEventListener('click', () => {
+      Wallet.add(200);
+      Sound.click();
+      toast('已补 200 游戏币', 'win');
+    });
+    $('#soundBtn').addEventListener('click', e => {
+      Sound.enabled = !Sound.enabled;
+      e.currentTarget.textContent = Sound.enabled ? '🔊' : '🔇';
+      e.currentTarget.classList.toggle('off', !Sound.enabled);
+      if (Sound.enabled) Sound.click();
+    });
+    window.addEventListener('hashchange', () => this.route());
+    this.route();
+  },
+
+  route(){
+    const hash = location.hash || '#/';
+    const path = hash.replace(/^#/, '') || '/';
+    this._unmount();
+
+    // 顶栏高亮
+    const navKey = path.startsWith('/docs') ? '/docs' : '/';
+    $$('#topnav a').forEach(a => a.classList.toggle('on', a.dataset.nav === navKey));
+    window.scrollTo({ top: 0, behavior: 'instant' in window ? 'instant' : 'auto' });
+
+    const app = $('#app');
+    app.innerHTML = '';
+
+    const m = path.match(/^\/g\/([\w-]+)$/);
+    if (m){
+      const game = this.get(m[1]);
+      if (!game){ app.append(this.viewNotFound(m[1])); return }
+      app.append(this.viewGame(game));
+      return;
+    }
+    if (path === '/docs'){ app.append(this.viewDocs()); return }
+    app.append(this.viewLobby());
+  },
+
+  viewNotFound(id){
+    return h('div', { class: 'panel' },
+      h('h2', {}, '找不到这个游戏：' + id),
+      h('p', { class: 'hint' },
+        h('a', { href: '#/', style: { color: '#ffd489' } }, '← 回大厅')));
+  },
+
+  /* ---------- 大厅 ---------- */
+  viewLobby(){
+    const wrap = h('div', {});
+    wrap.append(
+      h('div', { class: 'hero' },
+        h('h1', {}, '地摊小游戏模拟'),
+        h('p', {}, '副标题：你的钱是怎么被悄悄骗走的。把地摊上的把戏搬进浏览器，一局一局拆给你看——每个游戏都是独立插件，共用一套游戏币、音效与结算；',
+          h('span', { class: 'kbd' }, 'Arcade.register()'), ' 一行注册即可上新摊位。')
+      ),
+      h('div', { class: 'section-title' }, '在营摊位'),
+      h('div', { class: 'grid-games' },
+        this.games.map(g => this.cardFor(g)),
+        this.ghostCard()
+      )
+    );
+    return wrap;
+  },
+
+  cardFor(g){
+    const el = h('article', { class: 'card' });
+    el.append(
+      h('div', { class: 'emoji' }, g.emoji || '🎪'),
+      h('h3', {}, g.name),
+      h('p', {}, g.tagline || ''),
+      h('div', { class: 'foot' },
+        (g.tags || []).map(t => h('span', { class: 'tag' + (t === '招牌' ? ' hot' : '') }, t)),
+        h('span', { class: 'go' }, '开摊 →')
+      )
+    );
+    el.addEventListener('click', () => { Sound.click(); location.hash = '#/g/' + g.id });
+    return el;
+  },
+
+  ghostCard(){
+    const el = h('article', { class: 'card ghost' },
+      h('div', { class: 'emoji' }, '➕'),
+      h('h3', {}, '空摊位'),
+      h('p', {}, '套圈、扎气球、猜瓜子、弹珠台……按 /docs 里的接口写一个 mount，就能挂上这里。'),
+      h('div', { class: 'foot' },
+        h('span', { class: 'tag' }, '待开发'),
+        h('a', { class: 'go', href: '#/docs' }, '看接口 →')
+      )
+    );
+    return el;
+  },
+
+  /* ---------- 游戏页 ---------- */
+  viewGame(game){
+    const root = h('div', {});
+    root.append(
+      h('div', { class: 'game-head' },
+        h('a', { class: 'back', href: '#/' }, '← 大厅'),
+        h('div', {},
+          h('h2', {}, (game.emoji || '') + ' ' + game.name),
+          h('div', { class: 'sub' }, game.tagline || '')
+        )
+      )
+    );
+    const holder = h('div', { id: 'game-root' });
+    root.append(holder);
+    // 等待插入 DOM 后再挂载（mount 里可能读取尺寸）
+    requestAnimationFrame(() => this.mountGame(game, holder));
+    return root;
+  },
+
+  /* ---------- 文档 ---------- */
+  viewDocs(){
+    const wrap = h('div', { class: 'doc' });
+    wrap.innerHTML = DOC_HTML;
+    return wrap;
+  }
+};
+
+/* ---------------------------------------------------------------
+   5. 文档正文（内嵌）
+   --------------------------------------------------------------- */
+const DOC_HTML = `
+<h2>把新游戏挂上来：15 行就够</h2>
+<p>整个合集是一个内核 + 若干插件。内核负责路由、游戏币、音效、提示、存档命名空间；插件只负责自己的规则和界面。新增一个摊位不需要改动内核的任何一行代码。</p>
+
+<h3>最小可用示例</h3>
+<pre>Arcade.register({
+  id: <span class="s">'guess-big-small'</span>,        <span class="c">// 唯一 id，也是路由 #/g/guess-big-small</span>
+  name: <span class="s">'押大小'</span>,
+  emoji: <span class="s">'🎯'</span>,
+  tagline: <span class="s">'三颗骰子，押大押小，一赔一'</span>,
+  tags: [<span class="s">'骰子'</span>, <span class="s">'快节奏'</span>],
+  version: <span class="s">'0.1.0'</span>,
+
+  mount(root, ctx) {                      <span class="c">// root: 容器 DOM，ctx: 上下文</span>
+    root.innerHTML = <span class="s">'&lt;button class="btn-play"&gt;押大（10 币）&lt;/button&gt;'</span>;
+    const btn = root.querySelector(<span class="s">'button'</span>);
+
+    btn.onclick = () =&gt; {
+      if (!ctx.wallet.spend(10)) return ctx.toast(<span class="s">'游戏币不够了'</span>, <span class="s">'warn'</span>);
+      const sum = ctx.rng.d6() + ctx.rng.d6() + ctx.rng.d6();
+      const win = sum &gt;= 11;
+      if (win){ ctx.wallet.add(20); ctx.sound.win() } else { ctx.sound.lose() }
+      ctx.toast(<span class="s">'掷出 '</span> + sum + (win ? <span class="s">'，你赢了'</span> : <span class="s">'，庄家收走'</span>), win ? <span class="s">'win'</span> : <span class="s">''</span>);
+    };
+
+    return () =&gt; { btn.onclick = null };   <span class="c">// 返回销毁函数，切页时自动调用</span>
+  }
+});
+</pre>
+
+<h2>注册对象（GameDef）</h2>
+<table>
+  <tr><th>字段</th><th>类型</th><th>说明</th></tr>
+  <tr><td><code>id</code></td><td>string</td><td>必填，全局唯一，同时决定路由 <code>#/g/&lt;id&gt;</code></td></tr>
+  <tr><td><code>name</code></td><td>string</td><td>必填，摊位名</td></tr>
+  <tr><td><code>emoji</code></td><td>string</td><td>大厅卡片图标</td></tr>
+  <tr><td><code>tagline</code></td><td>string</td><td>一句话介绍，卡片与游戏页副标题</td></tr>
+  <tr><td><code>tags</code></td><td>string[]</td><td>标签；写 <code>'招牌'</code> 会用红色高亮</td></tr>
+  <tr><td><code>version</code></td><td>string</td><td>插件版本号，便于日后灰度/迁移存档</td></tr>
+  <tr><td><code>init(ctx)</code></td><td>fn?</td><td>可选，挂载前调用一次，适合预读存档</td></tr>
+  <tr><td><code>mount(root, ctx)</code></td><td>fn</td><td>必填，把界面渲染进 root；返回销毁函数 <code>() =&gt; void</code> 或 <code>{destroy()}</code></td></tr>
+  <tr><td><code>unmount()</code></td><td>fn?</td><td>可选，销毁时的额外清理</td></tr>
+</table>
+<p>内核已经做了这些事，插件不必重复：路由与页面切换、游戏币的扣费/加币与持久化、音效开关、Toast、切页时自动卸载。插件如果异步（动画、定时器），<strong>务必在销毁函数里停掉</strong>，否则切页后仍在后台跑。</p>
+
+<h2>上下文 ctx</h2>
+<table>
+  <tr><th>成员</th><th>说明</th></tr>
+  <tr><td><code>ctx.wallet.get()</code></td><td>当前余额</td></tr>
+  <tr><td><code>ctx.wallet.spend(n)</code></td><td>扣费，余额不足返回 <code>false</code>（不会扣成负数）</td></tr>
+  <tr><td><code>ctx.wallet.add(n)</code></td><td>加币/派奖</td></tr>
+  <tr><td><code>ctx.wallet.onChange(fn)</code></td><td>订阅余额变化，返回取消订阅函数</td></tr>
+  <tr><td><code>ctx.sound</code></td><td><code>click / tick / roll / win / big / lose / reroll</code></td></tr>
+  <tr><td><code>ctx.toast(msg, kind)</code></td><td><code>kind</code> 可为 <code>'win'</code> / <code>'warn'</code></td></tr>
+  <tr><td><code>ctx.store.get(k, dft)</code> / <code>set(k, v)</code></td><td>按游戏 id 隔离的 localStorage，自动 JSON 序列化</td></tr>
+  <tr><td><code>ctx.rng</code></td><td><code>d6()</code>、<code>int(a,b)</code>。替换它就能做测试或"保底/出千"调试</td></tr>
+  <tr><td><code>ctx.h(tag, attrs, ...kids)</code></td><td>极简 hyperscript，省掉手拼 innerHTML</td></tr>
+  <tr><td><code>ctx.sleep(ms)</code> / <code>fmt(n)</code> / <code>pct(x)</code></td><td>异步等待 / 千分位 / 百分比</td></tr>
+  <tr><td><code>ctx.go(id)</code></td><td>跳到另一个游戏</td></tr>
+</table>
+
+<h2>可复用样式</h2>
+<p>内核的样式表已经提供了一整套现成类名，插件直接套用即可保持视觉统一：</p>
+<ul>
+  <li><code>.panel</code> / <code>.panel-title</code>：深色卡片容器与标题</li>
+  <li><code>.btn-play</code>：主行动按钮（金色，带按压反馈）</li>
+  <li><code>.dir-btn</code>：二选一/方向选择按钮，加 <code>.on</code> 表示选中</li>
+  <li><code>.result</code>：结算信息块；<code>.hist</code> 表格行样式</li>
+  <li><code>.stat-grid .stat</code>：数据小卡；<code>table.tbl</code>：深色数据表</li>
+  <li><code>.board-panel</code>：仿摊位喷绘纸面（红框米白底）</li>
+</ul>
+
+<h2>牌面数据怎么改</h2>
+<p>第一个游戏把牌面拆成了两份纯数据，都在本文件 <code>GAME_DICE</code> 里：<code>ORDER</code> 是 26 格的环序（顺时针），<code>PRIZES</code> 是格号到奖品的映射。改数组即可换牌面；<code>PRIZES</code> 里写 <code>{b:'中华', q:10}</code> 表示品牌 + 包数，写 <code>{reroll:true}</code> 表示"再来一次"，写 <code>{b:'中华', q:1, pay:true}</code> 表示"交给摊主一包"（玩家倒赔，27 号格就是这种），写 <code>{unknown:true}</code> 表示待确认格。</p>
+<p>原图那一圈正好 26 格，编号 5~30 连续无缺，没有 1~4 格。环序写错一格，落点分布就整体变形，所以游戏页「摊主视角 → 跑道顺序」留了个输入框：按实物改数字、点应用，会写进 localStorage 并重算全部概率（「恢复原图顺序」可还原）。</p>
+
+<h2>目录约定</h2>
+<pre><span class="c">// 推荐的插件组织方式（单文件内，按段注释分隔）</span>
+<span class="c">/* ===== 游戏三：套圈 ===== */</span>
+Arcade.register({ id: <span class="s">'ring-toss'</span>, name: <span class="s">'套圈'</span>, <span class="c">/* ... */</span> mount(root, ctx){ <span class="c">/* ... */</span> } });
+</pre>
+<p>需要真的拆成多文件时，把内核（<code>Wallet / Sound / Arcade</code>）留在一个 <code>core.js</code>，各游戏做成 <code>games/xxx.js</code>，用 <code>&lt;script src&gt;</code> 顺序引入即可——注册表就是全局的 <code>Arcade</code>，不需要构建工具。</p>
+`;
+
+/* ================================================================
+   7. 游戏一：五骰数字跑道（原版复刻）
+   ================================================================ */
+const GAME_DICE = (function(){
+
+  /* ---- 牌面数据：完全独立于逻辑，改这里就换牌面 ---- */
+  // 顺时针（顺）环序。原图一圈正好 26 格，编号 5~30 连续无缺（1~4 并不存在）。
+  // localStorage 里的 tanzi.game.dice-track.order 可以覆盖它（用于修正环序）。
+  const ORDER_DEFAULT = [14,15,12,11,10,19,20,7,22,30,24,29,26,27,28,25,5,23,6,21,8,9,18,17,16,13];
+  const ORDER = (function(){
+    try {
+      const raw = JSON.parse(localStorage.getItem('tanzi.game.dice-track.order') || 'null');
+      if (Array.isArray(raw) && raw.length === ORDER_DEFAULT.length) return raw.map(Number);
+    } catch(e){}
+    return ORDER_DEFAULT.slice();
+  })();
+
+  const UNIT = { 中华:45, 南京:20, 芙蓉王:25 };   // 元/包（以原摊位标价为准）
+  const CN = {1:'一',2:'两',3:'三',4:'四',5:'五',6:'六',7:'七',8:'八',9:'九',10:'十'};
+  const COST = 10;
+  const N = ORDER.length;
+
+  // 格号 → 奖品；{b:品牌, q:包数} / {reroll:true} / {unknown:true}
+  const PRIZES = {
+    14:{b:'中华',q:10}, 15:{b:'南京',q:1},  12:{b:'中华',q:3},  11:{b:'芙蓉王',q:1},
+    10:{b:'南京',q:10}, 19:{b:'南京',q:1},  20:{b:'中华',q:2},   7:{b:'南京',q:1},
+    22:{b:'芙蓉王',q:10}, 30:{b:'南京',q:1}, 24:{b:'南京',q:3}, 29:{b:'南京',q:1},
+    26:{b:'南京',q:10}, 27:{b:'中华',q:1,pay:true}, 28:{b:'中华',q:1},  25:{b:'南京',q:1},
+     5:{b:'中华',q:2},  23:{reroll:true},    6:{b:'芙蓉王',q:2}, 21:{b:'南京',q:1},
+     8:{b:'中华',q:3},   9:{b:'南京',q:1},   18:{b:'南京',q:1},  17:{b:'芙蓉王',q:1},
+    16:{b:'南京',q:1},  13:{b:'芙蓉王',q:1}
+  };
+
+  // 索引表
+  const IDX = {};
+  ORDER.forEach((n, i) => IDX[n] = i);
+
+  /* ---- 5 颗骰子和值分布（7776 种） ---- */
+  const DIST = (() => {
+    const d = {};
+    for (let a=1;a<=6;a++) for (let b=1;b<=6;b++) for (let c=1;c<=6;c++)
+      for (let e=1;e<=6;e++) for (let f=1;f<=6;f++){
+        const s = a+b+c+e+f;
+        d[s] = (d[s] || 0) + 1;
+      }
+    return d;
+  })();
+  const TOTAL = 7776;
+
+  /* ---- 奖品解析 ---- */
+  function prizeOf(num, overrides){
+    const raw = (overrides && overrides[num]) || PRIZES[num] || { unknown: true };
+    if (raw.unknown) return { label:'待确认', parts:['待确认'], value:0, tier:'unknown', kind:'unknown' };
+    if (raw.none)    return { label:'谢谢参与', parts:['谢谢','参与'], value:0, tier:'small', kind:'none' };
+    if (raw.reroll)  return { label:'再来一次', parts:['再来','一次'], value:COST, tier:'reroll', kind:'reroll' };
+    const v = UNIT[raw.b] * raw.q;
+    const qty = raw.q >= 10 ? '一条' : CN[raw.q] + '包';
+    if (raw.pay)     return { label:'交' + raw.b + qty, parts:['交' + raw.b, qty], value:-v, tier:'pay', kind:'pay', brand:raw.b, qty:raw.q };
+    return { label: raw.b + qty, parts: [raw.b, qty], value:v,
+             tier: v >= 150 ? 'big' : (v >= 60 ? 'mid' : 'small'), kind:'prize', brand:raw.b, qty:raw.q };
+  }
+
+  /* ---- 跑道几何：圆角矩形等弧长布点 ---- */
+  function layout(cells, stage){
+    const W = stage.clientWidth, H = stage.clientHeight;
+    if (!W || !H) return;
+    const r0 = Math.min(W, H) * 0.19;
+    const P0 = 2 * (W - 2*r0) + 2 * (H - 2*r0) + 2 * Math.PI * r0;
+    let cw = clamp(P0 / N * 0.72, 32, 58);
+    let ch = cw * 1.08;
+    // 内缩到格子中心线（留出纸面留白）
+    const IX = cw * 0.62, IY = ch * 0.60;
+    const x0 = IX, x1 = W - IX, y0 = IY, y1 = H - IY;
+    const rr = Math.max(6, Math.min(r0 - IX, Math.min(x1-x0, y1-y0)/2 - 2));
+    const L1 = Math.max(1, (x1-x0) - 2*rr);
+    const L2 = Math.max(1, (y1-y0) - 2*rr);
+    const AR = Math.PI * rr / 2;
+    const P = 2*L1 + 2*L2 + 4*AR;
+
+    const at = (s) => {
+      s = ((s % P) + P) % P;
+      if (s < L1) return [x0 + rr + s, y0];
+      s -= L1;
+      if (s < AR){ const a = -Math.PI/2 + (s/AR)*(Math.PI/2); return [x1-rr + rr*Math.cos(a), y0+rr + rr*Math.sin(a)] }
+      s -= AR;
+      if (s < L2) return [x1, y0 + rr + s];
+      s -= L2;
+      if (s < AR){ const a = (s/AR)*(Math.PI/2); return [x1-rr + rr*Math.cos(a), y1-rr + rr*Math.sin(a)] }
+      s -= AR;
+      if (s < L1) return [x1 - rr - s, y1];
+      s -= L1;
+      if (s < AR){ const a = Math.PI/2 + (s/AR)*(Math.PI/2); return [x0+rr + rr*Math.cos(a), y1-rr + rr*Math.sin(a)] }
+      s -= AR;
+      if (s < L2) return [x0, y1 - rr - s];
+      s -= L2;
+      const a = Math.PI + (s/AR)*(Math.PI/2);
+      return [x0+rr + rr*Math.cos(a), y0+rr + rr*Math.sin(a)];
+    };
+
+    cells.forEach((c, i) => {
+      const [x, y] = at(i * P / N);
+      c.style.left = x + 'px';
+      c.style.top  = y + 'px';
+      c.style.width = cw + 'px';
+      c.style.height = ch + 'px';
+      c.style.setProperty('--cw', cw + 'px');
+    });
+
+    const svg = stage.querySelector('svg.guide');
+    if (svg){
+      svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+      svg.innerHTML = `<rect x="${x0}" y="${y0}" width="${x1-x0}" height="${y1-y0}" rx="${rr}" ry="${rr}"
+        fill="none" stroke="rgba(150,110,60,.28)" stroke-width="1.5" stroke-dasharray="5 6"/>`;
+    }
+    return P;
+  }
+
+  /* ---- 骰子渲染 ---- */
+  const PIPS = {1:[5], 2:[1,9], 3:[1,5,9], 4:[1,3,7,9], 5:[1,3,5,7,9], 6:[1,3,4,6,7,9]};
+  function paintDie(el, v){
+    el.dataset.v = v;
+    const dots = el.children;
+    for (let i = 1; i <= 9; i++) dots[i-1].classList.toggle('on', PIPS[v].includes(i));
+  }
+
+  /* ---- 挂载 ---- */
+  function mount(root, ctx){
+    const { h, toast, sound } = ctx;
+    const overrides = ctx.store.get('overrides', {});
+    const timers = [];
+    let wake = () => {};              // 用于中断计数动画
+    let busy = false;
+    let dead = false;                 // 切页后置真，阻断异步流程
+
+    /* -- DOM -- */
+    const cellEls = [];
+    const stage = h('div', { class: 'board-stage' }, h('div', { class: 'board-center' }));
+
+    // 中央区
+    const center = stage.querySelector('.board-center');
+    const diceRow = h('div', { class: 'dice-row' });
+    const diceEls = [];
+    for (let i = 0; i < 5; i++){
+      const d = h('div', { class: 'die' }, Array.from({ length: 9 }, () => h('i')));
+      paintDie(d, 1 + Math.floor(Math.random()*6));
+      diceEls.push(d); diceRow.append(d);
+    }
+    const sumVal = h('span', { class: 'val idle' }, '—');
+    const stageTip = h('div', { class: 'rules-mini' }, '五颗骰子一起丢 · 点数和多少，就从编号多少的格子起，往选定方向数这么多格 · 先定方向，后打骰子');
+    center.append(
+      h('div', { class: 'sum-box' }, h('span', { class: 'cap' }, '点数和'), sumVal),
+      diceRow,
+      stageTip
+    );
+
+    // 26 个格子
+    ORDER.forEach((num, i) => {
+      const pz = prizeOf(num, overrides);
+      const el = h('div', { class: 'cell t-' + pz.tier, title: `第 ${i+1} 格 · ${num} 号` });
+      el.append(
+        h('span', { class: 'num' }, String(num)),
+        h('span', { class: 'pz' }, pz.parts.map(t => h('span', { class: 'ln' }, t)))
+      );
+      el.dataset.num = num;
+      el.dataset.idx = i;
+      el.addEventListener('click', () => {
+        if (busy) return;
+        const cur = prizeOf(num, overrides);
+        stageTip.textContent = `第 ${num} 号格：${cur.label}` + (cur.value ? `（${cur.value} 币）` : '');
+        sound.click();
+      });
+      stage.append(el);
+      cellEls.push(el);
+    });
+    stage.append(h('svg', { class: 'guide', preserveAspectRatio: 'none' }));
+    stage.prepend(stage.querySelector('svg.guide'));
+
+    /* -- 右侧操作面板 -- */
+    const dirBtns = {};
+    const dirRow = h('div', { class: 'dir-row' });
+    [['fwd', '顺', '沿 14→15→12… 方向'], ['bwd', '反', '沿 14→13→16… 方向']].forEach(([k, label, sm]) => {
+      const b = h('button', { class: 'dir-btn' },
+        h('span', {}, label + '时针'),
+        h('span', { class: 'small' }, sm)
+      );
+      b.addEventListener('click', () => setDir(k));
+      dirBtns[k] = b; dirRow.append(b);
+    });
+
+    const playBtn = h('button', { class: 'btn-play' }, '投骰 · 10 币');
+    const result = h('div', { class: 'result' },
+      h('div', { class: 'line1' }, '选好方向，投骰开局')
+    );
+    const histBox = h('div', { class: 'hist' });
+
+    const right = h('div', {},
+      h('div', { class: 'panel' },
+        h('div', { class: 'panel-title' }, '开 局'),
+        dirRow,
+        playBtn,
+        h('div', { class: 'hint' }, '每局 10 币 · 中奖按“', h('b', {}, '南京20 / 芙蓉王25 / 中华45'), ' 元每包”计价 · 落到 ', h('b', {}, '再来一次'), ' 退还本金 · 落到 ', h('b', {}, '交'), ' 格倒赔一包'),
+        result,
+        histBox
+      )
+    );
+
+    /* -- 摊主视角 -- */
+    const bankToggle = h('button', { class: 'bank-toggle' },
+      h('span', {}, '🕵️ 摊主视角 · 概率与返奖率'), h('span', { class: 'chev' }, '▾'));
+    const bankBody = h('div', { class: 'bank-body' });
+    bankToggle.addEventListener('click', () => {
+      bankToggle.classList.toggle('open');
+      bankBody.classList.toggle('open');
+      sound.click();
+      if (bankBody.classList.contains('open')) renderBank();
+    });
+
+    /* -- 规则 -- */
+    const rulesCard = h('div', { class: 'panel rules-card' },
+      h('div', { class: 'panel-title' }, '摊 位 规 矩'),
+      h('ol', {},
+        h('li', {}, '先定方向（顺 / 反），方向定了不能改，然后投五颗骰子。'),
+        h('li', {}, '把五颗骰子的点数相加，得到和值 S。'),
+        h('li', {}, '找到编号为 S 的那一格，作为起点。'),
+        h('li', {}, '从这一格起，沿选定方向数 S 格（起点算第 1 格），停在哪格就按那格的奖品兑付。'),
+        h('li', {}, '落在标「交」的格（27 号·交中华一包）不算中奖——反倒要给摊主一包，按 45 元结算。'),
+        h('li', {}, '掷几次数几次，数到哪是哪，一次一清。')
+      ),
+      h('div', { class: 'pay-list' },
+        Object.entries(UNIT).map(([brand, unit]) =>
+          h('div', { class: 'pay-item' },
+            h('span', { class: 'dot', style: { background: brand === '中华' ? '#c8102e' : brand === '南京' ? '#2b6cb0' : '#b8860b' } }),
+            h('span', {}, brand), h('b', {}, unit + ' 元/包'))
+        ),
+        h('div', { class: 'pay-item' }, h('span', { class: 'dot', style: { background: '#57b98a' } }), h('span', {}, '再来一次'), h('b', {}, '退本金')),
+        h('div', { class: 'pay-item' }, h('span', { class: 'dot', style: { background: '#b4553f' } }), h('span', {}, '交'), h('b', {}, '倒赔 45 元'))
+      )
+    );
+
+    root.append(
+      h('div', { class: 'game-grid' },
+        h('div', { class: 'panel', style: { padding: '12px' } },
+          h('div', { class: 'board-panel' },
+            h('div', { class: 'board-head' },
+              h('span', { class: 'title' }, '数 字 奖 烟 · 五 骰 跑 道'),
+              h('span', { class: 'price' }, '10 币 / 次')
+            ),
+            stage
+          )
+        ),
+        h('div', {}, right, rulesCard)
+      ),
+      h('div', { class: 'bank-section' }, bankToggle, bankBody)
+    );
+
+    /* -- 尺寸自适应 -- */
+    const ro = new ResizeObserver(() => layout(cellEls, stage));
+    ro.observe(stage);
+    requestAnimationFrame(() => layout(cellEls, stage));
+
+    /* -- 状态 -- */
+    let dir = null;
+
+    function setDir(k){
+      if (busy) return;
+      dir = k;
+      Object.entries(dirBtns).forEach(([key, b]) => b.classList.toggle('on', key === k));
+      sound.click();
+      clearHighlight();
+      // 预览方向：把起点到落点的路径淡淡标一下？保持简洁，只标方向文字
+      stageTip.textContent = k === 'fwd'
+        ? '当前方向：顺时针（顺着 14→15→12… 的排布往前走）'
+        : '当前方向：逆时针（反着 14→13→16… 的方向往回数）';
+    }
+
+    function clearHighlight(){
+      cellEls.forEach(c => c.classList.remove('hop', 'active', 'start', 'landed'));
+    }
+
+    /* -- 投骰 -- */
+    playBtn.addEventListener('click', () => play());
+
+    async function play(){
+      if (busy) return;
+      if (!dir) return toast('先选方向，再投骰子', 'warn');
+      if (!ctx.wallet.spend(COST)) return toast('游戏币不够了，点右上角补币', 'warn');
+
+      busy = true;
+      playBtn.disabled = true;
+      clearHighlight();
+      sumVal.textContent = '—';
+      sumVal.classList.add('idle');
+      result.innerHTML = '';
+      result.append(h('div', { class: 'line1' }, '骰子飞行中…'));
+      stageTip.textContent = dir === 'fwd' ? '按顺时针数格…' : '按逆时针数格…';
+      sound.roll();
+
+      // 摇骰
+      diceEls.forEach(d => d.classList.add('rolling'));
+      const spin = setInterval(() => {
+        diceEls.forEach(d => paintDie(d, 1 + Math.floor(Math.random()*6)));
+        sound.tick();
+      }, 80);
+      await sleep(760);
+      clearInterval(spin);
+      if (dead) return;
+
+      const dice = diceEls.map(() => ctx.rng.d6());
+      for (let i = 0; i < 5; i++){
+        paintDie(diceEls[i], dice[i]);
+        sound.tick();
+        await sleep(95);
+      }
+      if (dead) return;
+      diceEls.forEach(d => d.classList.remove('rolling'));
+
+      const S = dice.reduce((a, b) => a + b, 0);
+      sumVal.textContent = S;
+      sumVal.classList.remove('idle');
+
+      // 起点
+      const startIdx = IDX[S];
+      const step = dir === 'fwd' ? 1 : -1;
+      const path = [];
+      for (let k = 0; k < S; k++) path.push((startIdx + step * k + N * 3) % N);
+
+      cellEls[path[0]].classList.add('start');
+      await sleep(260);
+      if (dead) return;
+
+      // 逐格数
+      const speed = S > 18 ? 52 : 68;
+      for (let k = 0; k < path.length; k++){
+        const el = cellEls[path[k]];
+        el.classList.add('active');
+        if (k > 0) sound.tick();
+        await sleep(speed);
+        if (dead) return;
+        el.classList.remove('active');
+        if (k < path.length - 1) el.classList.add('hop');
+        if (k > 0) setTimeout(() => el.classList.remove('hop'), 130);
+      }
+
+      // 落点
+      const landIdx = path[path.length - 1];
+      const landEl = cellEls[landIdx];
+      const landNum = ORDER[landIdx];
+      landEl.classList.add('landed');
+      const pz = prizeOf(landNum, overrides);
+
+      // 结算
+      const delta = pz.value - COST;
+      let prizeClass = 'lose', prizeText = '';
+
+      if (pz.kind === 'unknown'){
+        prizeText = `第 ${landNum} 格 · 奖品待确认`;
+        toast('这格在原图里被挡住了，暂不派奖', 'warn');
+        sound.lose();
+      } else if (pz.kind === 'none'){
+        prizeText = '谢谢参与';
+        toast('这格是谢谢参与', 'warn');
+        sound.lose();
+      } else if (pz.kind === 'reroll'){
+        prizeText = '再来一次 · 退还本金';
+        prizeClass = 're';
+        ctx.wallet.add(COST);
+        sound.reroll();
+        toast('再来一次，10 币已退回', 'win');
+      } else if (pz.kind === 'pay'){
+        prizeText = `${pz.label} · 倒赔 ${Math.abs(pz.value)} 币`;
+        prizeClass = 'pay';
+        ctx.wallet.add(pz.value);
+        sound.lose();
+        toast(`落在「${pz.label}」格，倒赔 ${Math.abs(pz.value)} 币`, 'warn');
+      } else {
+        prizeText = `中 ${pz.label} · 价值 ${pz.value} 币`;
+        prizeClass = 'win';
+        ctx.wallet.add(pz.value);
+        if (pz.tier === 'big') sound.big(); else sound.win();
+        toast(`中了 ${pz.label}（+${pz.value} 币）`, 'win');
+      }
+
+      result.innerHTML = '';
+      result.append(
+        h('div', { class: 'line1' },
+          h('span', {}, '点数 '), h('b', {}, String(S)),
+          h('span', {}, ' · '), h('span', {}, dir === 'fwd' ? '顺' : '反'),
+          h('span', {}, ' · 落在 '), h('b', {}, '第 ' + landNum + ' 格')
+        ),
+        h('div', { class: 'prize ' + prizeClass }, prizeText),
+        h('div', { class: 'delta ' + (delta > 0 ? 'up' : 'down') },
+          (delta > 0 ? '净赚 +' : (delta < 0 ? '净亏 −' : '持平 ')) + Math.abs(delta) + ' 币', h('span', {}, `　（投入 ${COST}）`))
+      );
+
+      pushHistory({ S, dir, landNum, label: pz.label, tier: pz.tier, delta });
+      busy = false;
+      playBtn.disabled = false;
+      stageTip.textContent = '五颗骰子一起丢 · 点数和多少，就从编号多少的格子起，往选定方向数这么多格 · 先定方向，后打骰子';
+    }
+
+    /* -- 历史 -- */
+    const hist = ctx.store.get('hist', []);
+    function pushHistory(row){
+      hist.unshift(row);
+      if (hist.length > 8) hist.pop();
+      ctx.store.set('hist', hist);
+      renderHist();
+    }
+    function renderHist(){
+      histBox.innerHTML = '';
+      histBox.append(h('div', { class: 'panel-title', style: { marginBottom: '6px' } }, '战 绩'));
+      if (!hist.length){ histBox.append(h('div', { class: 'hist-empty' }, '还没有开过局')); return }
+      histBox.append(h('div', { class: 'hist-row head' },
+        h('span', {}, '点数和'), h('span', {}, '方向'), h('span', { class: 'r' }, '落格'), h('span', {}, '奖品'), h('span', { class: 'r' }, '盈亏')));
+      (Array.isArray(hist) ? hist : []).forEach(r => {
+        histBox.append(h('div', { class: 'hist-row' },
+          h('span', {}, String(r.S)),
+          h('span', {}, r.dir === 'fwd' ? '顺' : '反'),
+          h('span', { class: 'r' }, String(r.landNum)),
+          h('span', { class: 'p' }, r.label),
+          h('span', { class: 'r', style: { color: r.delta > 0 ? '#7ee0ae' : '#9b9083' } },
+            (r.delta > 0 ? '+' : '') + r.delta)
+        ));
+      });
+    }
+    renderHist();
+
+    /* -- 摊主视角渲染 -- */
+    let costFactor = 1;   // 1 = 按标价；0.28 = 按进货成本估算
+
+    function landingOf(S, d){
+      const i = IDX[S];
+      return (i + (d === 'fwd' ? 1 : -1) * (S - 1) + N * 3) % N;
+    }
+
+    function analyze(){
+      const rows = [];
+      let evF = 0, evB = 0, bigHitF = 0, bigHitB = 0, payF = 0, payB = 0;
+      for (let S = 5; S <= 30; S++){
+        const p = (DIST[S] || 0) / TOTAL;
+        const fIdx = landingOf(S, 'fwd'), bIdx = landingOf(S, 'bwd');
+        const fNum = ORDER[fIdx], bNum = ORDER[bIdx];
+        const fPz = prizeOf(fNum, overrides), bPz = prizeOf(bNum, overrides);
+        const fv = fPz.kind === 'reroll' ? COST : (fPz.kind === 'pay' ? fPz.value : fPz.value * (fPz.kind === 'prize' ? costFactor : 0));
+        const bv = bPz.kind === 'reroll' ? COST : (bPz.kind === 'pay' ? bPz.value : bPz.value * (bPz.kind === 'prize' ? costFactor : 0));
+        evF += p * fv; evB += p * bv;
+        if (fPz.tier === 'big') bigHitF += p;
+        if (bPz.tier === 'big') bigHitB += p;
+        if (fPz.kind === 'pay') payF += p;
+        if (bPz.kind === 'pay') payB += p;
+        rows.push({ S, p, fNum, fIdx, fPz, bNum, bIdx, bPz, fv, bv });
+      }
+      // 落点概率热力
+      const heat = new Array(N).fill(0);
+      for (let S = 5; S <= 30; S++){
+        const p = (DIST[S] || 0) / TOTAL;
+        heat[landingOf(S, 'fwd')] += p * .5;
+        heat[landingOf(S, 'bwd')] += p * .5;
+      }
+      return { rows, evF, evB, bigHitF, bigHitB, payF, payB, heat,
+               unreachable: heat.filter(v => v <= 0).length };
+    }
+
+    function renderBank(){
+      const a = analyze();
+      bankBody.innerHTML = '';
+
+      // 热力
+      cellEls.forEach(c => c.classList.remove('heat'));
+
+      const statGrid = h('div', { class: 'stat-grid' },
+        h('div', { class: 'stat' },
+          h('div', { class: 'k' }, '顺 · 摊主每局净赚'),
+          h('div', { class: 'v ' + (COST - a.evF > 0 ? 'ok' : 'warn') }, (COST - a.evF).toFixed(2) + ' 元'),
+          h('div', { class: 'n' }, '玩家期望返还 ' + a.evF.toFixed(2) + ' · 投入 ' + COST)),
+        h('div', { class: 'stat' },
+          h('div', { class: 'k' }, '反 · 摊主每局净赚'),
+          h('div', { class: 'v ' + (COST - a.evB > 0 ? 'ok' : 'warn') }, (COST - a.evB).toFixed(2) + ' 元'),
+          h('div', { class: 'n' }, '玩家期望返还 ' + a.evB.toFixed(2) + ' · 投入 ' + COST)),
+        h('div', { class: 'stat' },
+          h('div', { class: 'k' }, '击中“一条类”大奖'),
+          h('div', { class: 'v' }, pct(a.bigHitF, 2) + ' / ' + pct(a.bigHitB, 2)),
+          h('div', { class: 'n' }, '顺 / 反，整条的概率')),
+        h('div', { class: 'stat' },
+          h('div', { class: 'k' }, '踩中反赔格（交中华）'),
+          h('div', { class: 'v' }, pct(a.payF, 2) + ' / ' + pct(a.payB, 2)),
+          h('div', { class: 'n' }, '顺 / 反，落在 27 号格')),
+        h('div', { class: 'stat' },
+          h('div', { class: 'k' }, '最热落点'),
+          h('div', { class: 'v', style: { fontSize: '15px' } }, (() => {
+            const i = a.heat.indexOf(Math.max(...a.heat));
+            return '第 ' + ORDER[i] + ' 格 · ' + prizeOf(ORDER[i], overrides).label;
+          })()),
+          h('div', { class: 'n' }, '两个方向平均 ' + pct(Math.max(...a.heat), 1)))
+      );
+
+      // 计价口径
+      const seg = h('div', { class: 'seg' },
+        h('button', { class: costFactor === 1 ? 'on' : '' }, '按标价'),
+        h('button', { class: costFactor !== 1 ? 'on' : '' }, '按进货成本 ×0.28')
+      );
+      seg.children[0].addEventListener('click', () => { costFactor = 1; renderBank(); });
+      seg.children[1].addEventListener('click', () => { costFactor = 0.28; renderBank(); });
+
+      // 表格
+      const rows = a.rows.map(r => h('tr', {},
+        h('td', {}, String(r.S)),
+        h('td', {}, pct(r.p, 2)),
+        h('td', { class: r.fPz.kind === 'unknown' ? 'lo' : (r.fPz.kind === 'pay' ? 'pay' : (r.fPz.tier === 'big' ? 'big' : 'hi')) }, String(r.fNum) + ' ' + r.fPz.label),
+        h('td', { class: r.bPz.kind === 'unknown' ? 'lo' : (r.bPz.kind === 'pay' ? 'pay' : (r.bPz.tier === 'big' ? 'big' : 'hi')) }, String(r.bNum) + ' ' + r.bPz.label),
+        h('td', { class: r.fv > COST ? 'hi' : '' }, r.fv.toFixed(1))
+      ));
+
+      const tbl = h('table', { class: 'tbl' },
+        h('thead', {}, h('tr', {},
+          h('th', {}, '和值'), h('th', {}, '概率'), h('th', {}, '顺 → 落点/奖品'), h('th', {}, '反 → 落点/奖品'), h('th', {}, '顺返还'))),
+        h('tbody', {}, rows)
+      );
+
+      // 跑道顺序编辑
+      const orderInput = h('input', { class: 'order-input', value: ORDER.join(','), spellcheck: 'false' });
+      const orderMsg = h('div', { class: 'hint', style: { textAlign: 'left', marginTop: '6px' } }, '');
+      const applyBtn = h('button', { class: 'mini-btn' }, '应用并重算');
+      const resetBtn = h('button', { class: 'mini-btn' }, '恢复原图顺序');
+      applyBtn.addEventListener('click', () => {
+        const nums = orderInput.value.split(/[,，\s]+/).filter(Boolean).map(Number);
+        const ok = nums.length === ORDER_DEFAULT.length &&
+                   new Set(nums).size === ORDER_DEFAULT.length &&
+                   nums.every(n => ORDER_DEFAULT.indexOf(n) >= 0);
+        if (!ok){
+          orderMsg.textContent = `要填 ${ORDER_DEFAULT.length} 个格号，5~30 每个用且只用一次。`;
+          return;
+        }
+        localStorage.setItem('tanzi.game.dice-track.order', JSON.stringify(nums));
+        location.reload();
+      });
+      resetBtn.addEventListener('click', () => {
+        localStorage.removeItem('tanzi.game.dice-track.order');
+        location.reload();
+      });
+      const orderRow = h('div', {}, orderInput, h('div', {}, applyBtn, resetBtn), orderMsg);
+
+      bankBody.append(
+        statGrid,
+        seg,
+        h('div', { class: 'note' },
+          h('b', {}, '这套牌面，摊主是稳赚的。'),
+          ` 顺向：玩家每局期望拿回 ${a.evF.toFixed(2)} 币，摊主净赚 ${(COST - a.evF).toFixed(2)} 元；反向：玩家 ${a.evB.toFixed(2)} 币，摊主净赚 ${(COST - a.evB).toFixed(2)} 元。`,
+          h('b', {}, ' 利润几乎全来自 27 号格「交中华一包」'),
+          `：顺向 ${pct(a.payF, 1)}、反向 ${pct(a.payB, 1)} 的局会踩中它——输掉本金，再倒贴一包烟。`,
+          ` 26 格里有 ${a.unreachable} 格永远落不到，四张“一条”大奖（14 中华一条、10 南京一条、22 芙蓉王一条、26 南京一条）全在其中，纯粹是挂着的诱饵。`,
+          ' 真正的派奖全落在 11、13、17、19、25、29 这类“一包”小格上，最大也就中华三包。'
+        ),
+        h('div', { class: 'tbl-wrap' }, tbl),
+        h('div', { class: 'panel-title', style: { margin: '16px 0 2px' } }, '跑道顺序（顺时针）'),
+        h('div', { class: 'hint', style: { textAlign: 'left', marginTop: '2px' } }, '从左上角 14 号格起、顺时针依次排。图上被衣服挡住那一段我可能读错，按实物改一下再点应用，落点分布和赔率会整体重算。'),
+        orderRow
+      );
+      cellEls.forEach(c => c.classList.add('heat'));
+    }
+
+    function refreshCells(){
+      cellEls.forEach((el, i) => {
+        const num = ORDER[i];
+        const pz = prizeOf(num, overrides);
+        el.className = 'cell t-' + pz.tier;
+        const pzEl = el.querySelector('.pz');
+        pzEl.innerHTML = '';
+        pz.parts.forEach(t => pzEl.append(h('span', { class: 'ln' }, t)));
+      });
+    }
+
+    /* -- 销毁 -- */
+    return () => {
+      dead = true;
+      ro.disconnect();
+      timers.forEach(t => clearTimeout(t));
+      busy = false;
+    };
+  }
+
+  return {
+    id: 'dice-track',
+    name: '五骰数字跑道',
+    emoji: '🎲',
+    tagline: '五颗骰子、一条 26 格的环形跑道。点数和是几就从几号格起，往顺/逆方向数那么多格，落哪格兑哪格。',
+    tags: ['招牌', '骰子', '原版复刻'],
+    version: '1.0.0',
+    mount
+  };
+})();
+Arcade.register(GAME_DICE);
+
+/* ================================================================
+   8. 游戏二：幸运大转盘（演示插件接口的最小完整样例）
+   ================================================================ */
+const GAME_WHEEL = (function(){
+  const COST = 10;
+  // 12 扇区：label / value / weight
+  const SECTORS = [
+    { label: '谢谢参与', v: 0,  color: '#f4ead6' },
+    { label: '5 币',     v: 5,  color: '#ffd9c9' },
+    { label: '再来一次', v: 10, color: '#d5f0e2', re: true },
+    { label: '10 币',    v: 10, color: '#ffe9b8' },
+    { label: '谢谢参与', v: 0,  color: '#f4ead6' },
+    { label: '20 币',    v: 20, color: '#ffce8a' },
+    { label: '5 币',     v: 5,  color: '#ffd9c9' },
+    { label: '谢谢参与', v: 0,  color: '#f4ead6' },
+    { label: '10 币',    v: 10, color: '#ffe9b8' },
+    { label: '再来一次', v: 10, color: '#d5f0e2', re: true },
+    { label: '5 币',     v: 5,  color: '#ffd9c9' },
+    { label: '50 币',    v: 50, color: '#ffb86b' }
+  ];
+  const N = SECTORS.length;
+  const SEG = 360 / N;
+
+  function mount(root, ctx){
+    const { h, toast, sound } = ctx;
+    let rotation = 0, spinning = false;
+
+    const disc = h('div', { class: 'disc' });
+    // conic-gradient 扇区
+    const stops = [];
+    SECTORS.forEach((s, i) => {
+      stops.push(`${s.color} ${i*SEG}deg ${(i+1)*SEG}deg`);
+    });
+    disc.style.background = `conic-gradient(from ${-SEG/2}deg, ${stops.join(',')})`;
+
+    // 标签：沿半径摆放（rotate 后文字朝外）
+    SECTORS.forEach((s, i) => {
+      const ang = i * SEG - 90;
+      const lab = h('span', { class: 'label' }, s.label);
+      lab.style.transform = `rotate(${ang}deg)`;
+      disc.append(lab);
+    });
+
+    const wheel = h('div', { class: 'wheel' },
+      h('div', { class: 'pointer' }),
+      disc,
+      h('div', { class: 'hub' }, 'GO')
+    );
+
+    const btn = h('button', { class: 'btn-play', style: { maxWidth: '320px' } }, '转一下 · 10 币');
+    const result = h('div', { class: 'result', style: { maxWidth: '360px', width: '100%' } },
+      h('div', { class: 'line1' }, '每局 10 币，指针指向哪格就兑哪格'));
+
+    btn.addEventListener('click', spin);
+
+    function spin(){
+      if (spinning) return;
+      if (!ctx.wallet.spend(COST)) return toast('游戏币不够了', 'warn');
+      spinning = true; btn.disabled = true;
+      sound.roll();
+
+      const i = Math.floor(Math.random() * N);
+      const target = 360 * 4 + (360 - i * SEG);   // 让第 i 扇区停在正上方
+      rotation += target;
+      disc.style.transform = `rotate(${rotation}deg)`;
+
+      setTimeout(() => {
+        const s = SECTORS[i];
+        result.innerHTML = '';
+        if (s.re){
+          ctx.wallet.add(COST);
+          result.append(h('div', { class: 'prize re' }, '再来一次'), h('div', { class: 'line1' }, '10 币已退回'));
+          sound.reroll(); toast('再来一次', 'win');
+        } else if (s.v > 0){
+          ctx.wallet.add(s.v);
+          result.append(h('div', { class: 'prize win' }, '中 ' + s.label), h('div', { class: 'delta up' }, '净赚 +' + (s.v - COST) + ' 币'));
+          sound.win(); toast('+' + s.v + ' 币', 'win');
+        } else {
+          result.append(h('div', { class: 'prize lose' }, '谢谢参与'), h('div', { class: 'delta down' }, '净亏 -' + COST + ' 币'));
+          sound.lose();
+        }
+        spinning = false; btn.disabled = false;
+      }, 4300);
+    }
+
+    root.append(
+      h('div', { class: 'game-grid' },
+        h('div', { class: 'panel' }, h('div', { class: 'wheel-wrap' }, wheel)),
+        h('div', { class: 'panel' },
+          h('div', { class: 'panel-title' }, '转 盘'),
+          h('div', { class: 'hint', style: { textAlign: 'left', marginBottom: '14px' } },
+            '这个摊位是纯粹用来演示插件接口的：它只调用了 ',
+            h('b', {}, 'ctx.wallet / ctx.sound / ctx.toast'), '，没有任何一行代码碰到内核。'),
+          btn,
+          result
+        )
+      )
+    );
+
+    return () => { spinning = false; };
+  }
+
+  return {
+    id: 'wheel',
+    name: '幸运大转盘',
+    emoji: '🎡',
+    tagline: '十二个扇区，转到哪格兑哪格。也是「怎么给合集加游戏」的最小正经样例。',
+    tags: ['转盘', '接口示例'],
+    version: '1.0.0',
+    mount
+  };
+})();
+Arcade.register(GAME_WHEEL);
+
+/* ---------------------------------------------------------------
+   9. 启动
+   --------------------------------------------------------------- */
+Arcade.boot();
+</script>
+</body>
+</html>
