@@ -482,6 +482,7 @@ table.tbl td.pay{color:#ff8a6b; font-weight:800}
   cursor:pointer; transition:.15s}
 .scene-btn:hover{border-color:rgba(245,185,66,.45); color:#e8ddc9}
 .scene-btn.on{background:linear-gradient(#f0c96a,#d9a23a); color:#2a1c08; border-color:transparent}
+.dart-canvas{cursor:crosshair}
 .ammo-row{display:flex; gap:4px; justify-content:center; margin:2px 0 14px}
 .ammo-row i{width:7px; height:7px; border-radius:50%; background:#ffd489; box-shadow:0 0 6px rgba(255,212,137,.6)}
 .ammo-row i.used{background:#40372c; box-shadow:none}
@@ -998,6 +999,7 @@ const DOC_HTML = `
   <li>所有随机数走 <code>ctx.rng</code>，将来要做"保底/出千"或固定回放，只换这一个对象就行。</li>
   <li>最佳成绩存 <code>ctx.store.set('best', n)</code>，按游戏 id 自动隔离，不会和别的摊位打架。</li>
   <li>指针事件用 <code>pointermove / pointerdown</code>，画布加 <code>touch-action:none</code>，手机上才不会跟着页面滚。</li>
+  <li>拖拽/甩投类（飞镖）：<code>pointerdown</code> 记起点，<code>pointermove</code> 累计峰值速度，<code>pointerup</code> 结算方向与力度。力度阈值一定按画布尺寸归一化（打气球用 <code>H * 3</code> px/s 记满力），写死像素数在手机上就失灵。</li>
 </ul>
 <p>想给同一个游戏做多套场景/变体（打气球就有「环形靶」和「气球墙」两个靶场），别复制一份游戏：把差异收进一个 <code>scene</code> 变量，<code>ctx.store.set('scene', s)</code> 记住选择，布局、生成、绘制各写一个分支就够了——共用同一套子弹、命中、结算逻辑，奖励表永远只有一份。</p>
 
@@ -2755,6 +2757,608 @@ const GAME_BALLOON = (function(){
   };
 })();
 Arcade.register(GAME_BALLOON);
+
+/* ================================================================
+   8.5 游戏三：飞镖扎气球（按住 → 甩出去 → 松手）
+   ================================================================ */
+const GAME_DART = (function(){
+  const COST  = 10;            // 一局
+  const DARTS = 8;             // 每局飞镖
+  const ROWS  = [4, 3, 3];     // 10 个气球：少而大，三层错开
+  const JITTER_ANG = 0.010;    // 出手角度误差（约 0.6°）
+  const JITTER_POW = 0.030;    // 出手力度误差
+  const RANGE_MIN  = 200;      // 最轻也能飞这么远
+  const FULL_SPEED_K = 3.0;    // 画布高度 × 这个数 = 满力所需的手速（px/s）
+  const TIERS = [[8, 28], [6, 10], [4, 3], [2, 1]];
+  const PALETTE = ['#e8503c','#e8933a','#e3c245','#54a97e','#3f92cf','#9a6ac9','#e0708f'];
+
+  function rr(g, x, y, w, h, r){
+    g.beginPath();
+    g.moveTo(x + r, y);
+    g.arcTo(x + w, y, x + w, y + h, r);
+    g.arcTo(x + w, y + h, x, y + h, r);
+    g.arcTo(x, y + h, x, y, r);
+    g.arcTo(x, y, x + w, y, r);
+    g.closePath();
+  }
+
+  function mount(root, ctx){
+    const { h, toast, sound } = ctx;
+
+    /* ---------------- 状态 ---------------- */
+    let dead = false, raf = 0, last = 0;
+    let W = 0, H = 0, dpr = 1;
+    let phase = 'ready';                  // ready | playing | over
+    let balloons = [], darts = [], sparks = [], floats = [], stuck = [];
+    let left = DARTS, hits = 0, tAll = 0;
+    let drag = null;                      // {x0,y0,x1,y1,t0,t1}
+    const geo = { cx: 0, cy: 0, bw: 0, bh: 0, br: 0, gapX: 0, gapY: 0, handY: 0, reach: 0 };
+
+    /* ---------------- DOM ---------------- */
+    const cv = h('canvas', { class: 'shoot-canvas dart-canvas' });
+    const hudLeft = h('b', {}, String(DARTS));
+    const hudHits = h('b', {}, '0');
+    const hudBest = h('b', {}, String(ctx.store.get('best', 0)));
+    const hud = h('div', { class: 'shoot-hud' },
+      h('div', { class: 'grp' },
+        h('span', { class: 'pill' }, '剩 ', hudLeft, ' 支'),
+        h('span', { class: 'pill' }, '命中 ', hudHits, ' / ' + DARTS)
+      ),
+      h('div', { class: 'grp' },
+        h('span', { class: 'pill' }, '最佳 ', hudBest, ' 中')
+      )
+    );
+
+    const ovTitle = h('div', { class: 'big' }, '飞 镖 扎 气 球');
+    const ovBody  = h('p', {},
+      '一局 10 币、8 支飞镖。鼠标按住别松，往回一拉再快速甩出去，松手飞镖就顺着你甩的方向飞——甩得越快扎得越远，甩过头会从靶子上方飘过去。');
+    const ovBtn   = h('button', { class: 'btn-play' }, '开打 · 10 币');
+    const ov      = h('div', { class: 'shoot-overlay' },
+      h('div', { class: 'shoot-panel' }, ovTitle, ovBody, ovBtn));
+
+    const wrap = h('div', { class: 'shoot-wrap' }, cv, hud, ov);
+
+    /* ---------------- 布局 ---------------- */
+    function layout(){
+      const rect = cv.getBoundingClientRect();
+      W = rect.width || 640;
+      H = rect.height || W * 0.75;
+      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      cv.width  = Math.round(W * dpr);
+      cv.height = Math.round(H * dpr);
+      cv.getContext('2d').setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      geo.cx = W / 2;
+      geo.cy = H * 0.33;
+      geo.bw = Math.min(W * 0.80, H * 1.45);
+      geo.bh = Math.min(H * 0.44, W * 0.58);
+      geo.gapX = geo.bw * 0.80 / (ROWS[0] - 1);
+      geo.gapY = geo.bh * 0.62 / (ROWS.length - 1);
+      geo.br = Math.min(geo.gapX, geo.gapY) * 0.40;   // 气球半径：大，好扎
+      geo.handY = H * 0.90;
+      // 满力能飞到手到"靶面上沿最远那一角"的距离：甩过头就会从靶子上方飘过去
+      geo.reach = Math.hypot(geo.bw * 0.42, geo.handY - (geo.cy - geo.gapY * 1.15)) * 1.02;
+
+      balloons.forEach(b => {
+        b.x = geo.cx + (b.ii - (b.n - 1) / 2) * geo.gapX;
+        b.y = geo.cy + (b.ri - (ROWS.length - 1) / 2) * geo.gapY;
+        b.r = geo.br;
+      });
+    }
+
+    function buildBalloons(){
+      const out = [];
+      ROWS.forEach((n, ri) => {
+        for (let i = 0; i < n; i++){
+          out.push({
+            ri, ii: i, n,
+            x: 0, y: 0, r: 0,
+            alive: true, pop: 0, wob: 0,
+            color: PALETTE[(ri * 3 + i) % PALETTE.length]
+          });
+        }
+      });
+      return out;
+    }
+
+    /* ---------------- 甩投 ---------------- */
+    // 位移方向 + 位移速度 → 落点：力度来自速度，方向来自起止点连线
+    function rangeOf(power){ return RANGE_MIN + power * (geo.reach - RANGE_MIN) }
+
+    function preview(){
+      if (!drag) return null;
+      const dx = drag.x1 - drag.x0, dy = drag.y1 - drag.y0;
+      const len = Math.hypot(dx, dy);
+      if (len < 2) return null;
+      // 用这一拖里最快的那一下：甩完再慢慢松手，力度不会掉
+      const power = Math.min(1.12, (drag.peak || 0) / (H * FULL_SPEED_K));
+      const ang = Math.atan2(dy, dx);
+      return { ang, power, range: rangeOf(power), len };
+    }
+
+    function throwDart(){
+      const p = preview();
+      const d = drag;
+      drag = null;
+      if (!p || !d) return;
+      if (p.len < 24 || p.power < 0.12){
+        toast('得真的“甩”出去：按住往后拉，再快速一划松手', 'warn');
+        sound.lose();
+        return;
+      }
+      const ang = p.ang + (Math.random() - .5) * JITTER_ANG;
+      const range = rangeOf(p.power) * (1 + (Math.random() - .5) * JITTER_POW);
+      const tx = geo.cx + Math.cos(ang) * range;
+      const ty = geo.handY + Math.sin(ang) * range;
+
+      left--;
+      hudLeft.textContent = String(left);
+      sound.click();
+      darts.push({
+        sx: geo.cx, sy: geo.handY, tx, ty, ang,
+        t: 0, dur: 0.16 + 0.14 * p.power, trail: [], done: false
+      });
+    }
+
+    function findBalloon(x, y){
+      let best = null, bd = Infinity;
+      for (const b of balloons){
+        if (!b.alive) continue;
+        const dd = Math.hypot(b.x - x, b.y - y);
+        if (dd <= b.r + 3 && dd < bd){ bd = dd; best = b }
+      }
+      return best;
+    }
+
+    function popBalloon(b){
+      b.alive = false; b.pop = 1;
+      hits++;
+      hudHits.textContent = String(hits);
+      sound.tick();
+      for (let i = 0; i < 16; i++){
+        const a = Math.random() * Math.PI * 2, sp = 60 + Math.random() * 190;
+        sparks.push({ x: b.x, y: b.y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 1, color: b.color });
+      }
+      floats.push({ x: b.x, y: b.y - b.r, txt: '+1', life: 1, color: '#ffd489', size: 17 });
+    }
+
+    function impact(d){
+      d.done = true;
+      const hit = findBalloon(d.tx, d.ty);
+      if (hit){
+        popBalloon(hit);
+        stuck.push({ x: d.tx, y: d.ty, ang: d.ang, life: 1 });
+        return;
+      }
+      // 没扎中：飞镖钉在板上，或者干脆飘过去
+      const onBoard = d.tx > geo.cx - geo.bw / 2 && d.tx < geo.cx + geo.bw / 2
+                   && d.ty > geo.cy - geo.bh / 2 && d.ty < geo.cy + geo.bh / 2;
+      if (onBoard){
+        stuck.push({ x: d.tx, y: d.ty, ang: d.ang, life: 1 });
+        floats.push({ x: d.tx, y: d.ty - 16, txt: '偏了', life: .9, color: '#9d8f7c', size: 12 });
+      } else if (d.tx < 0 || d.tx > W || d.ty < 0){
+        floats.push({ x: Math.max(24, Math.min(W - 24, d.tx)), y: Math.max(24, Math.min(H - 24, d.ty)),
+                      txt: '飞了', life: .9, color: '#7d7264', size: 12 });
+      } else {
+        floats.push({ x: d.tx, y: d.ty - 10, txt: '没够着', life: .9, color: '#7d7264', size: 12 });
+      }
+    }
+
+    /* ---------------- 结算 ---------------- */
+    function finish(){
+      phase = 'over';
+      let reward = 0;
+      for (const [need, coin] of TIERS){ if (hits >= need){ reward = coin; break } }
+      if (reward) ctx.wallet.add(reward);
+
+      const best = Math.max(ctx.store.get('best', 0), hits);
+      ctx.store.set('best', best);
+      hudBest.textContent = String(best);
+
+      const tier = TIERS.find(t => hits >= t[0]) || null;
+      ovTitle.textContent = tier && tier[1] >= 10 ? '收 工 · 中了大奖' : '收 工';
+      ovBody.innerHTML = '';
+      const net = reward - COST;
+      ovBody.append(
+        h('div', { style: { fontSize: '15px', fontWeight: 900, color: '#e8ddc9', marginBottom: '8px' } },
+          `8 支飞镖，扎中 ${hits} 个`),
+        h('div', { class: 'prize ' + (reward ? 'win' : 'lose'), style: { fontSize: '19px', marginBottom: '10px' } },
+          reward ? `奖励 ${reward} 币` : '一个档都没够，这局白打'),
+        h('div', { class: 'hint', style: { textAlign: 'left' } },
+          '8 中 28 · 6 中 10 · 4 中 3 · 2 中 1。',
+          net > 0 ? ` 净赚 +${net} 币。` : net < 0 ? ` 净亏 ${Math.abs(net)} 币。` : ' 刚好持平。'
+        )
+      );
+      ovBtn.textContent = '再来一局 · 10 币';
+      ov.classList.remove('hide');
+      if (reward >= 10) sound.big(); else if (reward) sound.win(); else sound.lose();
+      toast(reward ? `扎中 ${hits} 个，+${reward} 币` : `扎中 ${hits} 个，没够奖`, reward ? 'win' : 'warn');
+    }
+
+    function start(){
+      if (!ctx.wallet.spend(COST)){ toast('游戏币不够了，右上角可以补币', 'warn'); return }
+      phase = 'playing';
+      hits = 0; left = DARTS;
+      darts = []; sparks = []; floats = []; stuck = []; drag = null;
+      balloons = buildBalloons();
+      layout();
+      hudHits.textContent = '0';
+      hudLeft.textContent = String(DARTS);
+      ov.classList.add('hide');
+      sound.roll();
+    }
+
+    /* ---------------- 更新 ---------------- */
+    function update(dt){
+      tAll += dt;
+      for (const d of darts){
+        if (d.done) continue;
+        d.t += dt / d.dur;
+        d.trail.push({ x: d.sx + (d.tx - d.sx) * Math.min(1, d.t), y: d.sy + (d.ty - d.sy) * Math.min(1, d.t) });
+        if (d.trail.length > 10) d.trail.shift();
+        if (d.t >= 1){ impact(d) }
+      }
+      darts = darts.filter(d => !d.done);
+
+      for (const b of balloons){
+        if (b.wob > 0) b.wob = Math.max(0, b.wob - dt * 2.2);
+        if (b.pop > 0 && !b.alive) b.pop = Math.max(0, b.pop - dt * 2.4);
+      }
+      for (const s of sparks){ s.life -= dt * 1.6; s.x += s.vx * dt; s.y += s.vy * dt; s.vy += 340 * dt }
+      sparks = sparks.filter(s => s.life > 0);
+      for (const f of floats){ f.life -= dt * 1.05; f.y -= 24 * dt }
+      floats = floats.filter(f => f.life > 0);
+      for (const s of stuck) s.life -= dt * 0.9;
+      stuck = stuck.filter(s => s.life > 0);
+
+      if (phase === 'playing' && left === 0 && darts.length === 0) finish();
+    }
+
+    /* ---------------- 绘制 ---------------- */
+    function drawWall(g){
+      const wall = g.createLinearGradient(0, 0, 0, H);
+      wall.addColorStop(0, '#1d1610');
+      wall.addColorStop(.55, '#130e0a');
+      wall.addColorStop(1, '#0b0806');
+      g.fillStyle = wall; g.fillRect(0, 0, W, H);
+
+      const glow = g.createRadialGradient(W * .5, H * .12, 0, W * .5, H * .12, Math.max(W, H) * .62);
+      glow.addColorStop(0, 'rgba(255,196,110,.16)');
+      glow.addColorStop(1, 'rgba(255,196,110,0)');
+      g.fillStyle = glow; g.fillRect(0, 0, W, H);
+
+      [[W * .16, H * .10], [W * .84, H * .10]].forEach(([x, y]) => {
+        g.strokeStyle = 'rgba(120,100,80,.35)'; g.lineWidth = 1.4;
+        g.beginPath(); g.moveTo(x, 0); g.lineTo(x, y); g.stroke();
+        g.beginPath(); g.arc(x, y + 6, 7, 0, 7);
+        const lb = g.createRadialGradient(x - 2, y + 3, 1, x, y + 6, 7);
+        lb.addColorStop(0, '#fff6dd'); lb.addColorStop(1, 'rgba(255,196,110,.75)');
+        g.fillStyle = lb; g.fill();
+      });
+    }
+
+    // 靶子：一块木板 + 10 个大号气球
+    function drawBoard(g){
+      const cx = geo.cx, cy = geo.cy;
+      const bw = geo.bw * 1.14, bh = geo.bh * 1.62;
+
+      g.save(); g.globalAlpha = .45; g.fillStyle = '#000';
+      g.beginPath(); g.ellipse(cx + bw * .05, cy + bh * .5 + 8, bw * .52, bh * .06, 0, 0, 7); g.fill();
+      g.restore();
+
+      g.strokeStyle = 'rgba(160,140,110,.30)'; g.lineWidth = 1.4;
+      [-1, 1].forEach(s => {
+        g.beginPath();
+        g.moveTo(cx + s * bw * .34, Math.max(0, cy - bh / 2));
+        g.lineTo(cx + s * bw * .30, 0);
+        g.stroke();
+      });
+
+      const wood = g.createLinearGradient(cx - bw / 2, cy - bh / 2, cx + bw / 2, cy + bh / 2);
+      wood.addColorStop(0, '#4a3a2a'); wood.addColorStop(.5, '#332619'); wood.addColorStop(1, '#241a10');
+      rr(g, cx - bw / 2, cy - bh / 2, bw, bh, 8);
+      g.fillStyle = wood; g.fill();
+      g.strokeStyle = 'rgba(245,185,66,.22)'; g.lineWidth = 1.2; g.stroke();
+
+      const ig = g.createRadialGradient(cx, cy - bh * .18, 20, cx, cy, bh * .72);
+      ig.addColorStop(0, '#342619'); ig.addColorStop(1, '#120e09');
+      rr(g, cx - bw * .455, cy - bh * .445, bw * .91, bh * .89, 6);
+      g.fillStyle = ig; g.fill();
+
+      // 木板上的皮圈与钉痕
+      g.strokeStyle = 'rgba(245,185,66,.10)'; g.lineWidth = 1;
+      for (let i = 1; i < 5; i++){
+        const y = cy - bh * .445 + bh * .89 * i / 5;
+        g.beginPath(); g.moveTo(cx - bw * .455, y); g.lineTo(cx + bw * .455, y); g.stroke();
+      }
+
+      const haze = g.createLinearGradient(0, cy - bh / 2, 0, cy + bh / 2);
+      haze.addColorStop(0, 'rgba(20,14,9,.10)');
+      haze.addColorStop(1, 'rgba(12,8,5,.32)');
+      rr(g, cx - bw / 2, cy - bh / 2, bw, bh, 8);
+      g.fillStyle = haze; g.fill();
+    }
+
+    function drawBalloon(g, b){
+      if (!b.alive && b.pop <= 0) return;
+      if (!b.alive){
+        g.beginPath();
+        g.arc(b.x, b.y, b.r * (1 + (1 - b.pop) * 1.45), 0, 7);
+        g.strokeStyle = b.color; g.globalAlpha = b.pop * .55; g.lineWidth = 2.4;
+        g.stroke(); g.globalAlpha = 1;
+        return;
+      }
+      const wob = b.wob ? Math.sin((1 - b.wob) * 28) * b.wob * 2.5 : 0;
+      const x = b.x + wob, y = b.y;
+
+      g.beginPath();
+      g.moveTo(x, y + b.r * .95);
+      g.quadraticCurveTo(x + b.r * .3, y + b.r * 1.4, x, y + b.r * 1.9);
+      g.strokeStyle = 'rgba(255,255,255,.16)'; g.lineWidth = 1; g.stroke();
+
+      const gr = g.createRadialGradient(x - b.r * .35, y - b.r * .45, b.r * .12, x, y, b.r * 1.12);
+      gr.addColorStop(0, '#fff');
+      gr.addColorStop(.28, b.color);
+      gr.addColorStop(1, 'rgba(0,0,0,.55)');
+      g.beginPath();
+      g.ellipse(x, y, b.r * .9, b.r, 0, 0, 7);
+      g.fillStyle = gr; g.globalAlpha = b.wob ? .55 + b.wob * .45 : 1;
+      g.fill(); g.globalAlpha = 1;
+      g.strokeStyle = 'rgba(0,0,0,.35)'; g.lineWidth = 1; g.stroke();
+
+      g.beginPath();
+      g.moveTo(x - b.r * .12, y + b.r * .99);
+      g.lineTo(x + b.r * .12, y + b.r * .99);
+      g.lineTo(x, y + b.r * 1.2);
+      g.closePath();
+      g.fillStyle = b.color; g.fill();
+    }
+
+    // 一把飞镖：针 + 杆 + 两片尾翼
+    function dartShape(g, x, y, ang, k){
+      g.save();
+      g.translate(x, y); g.rotate(ang);
+      const L = 34 * k, Wd = 4.2 * k;
+      g.strokeStyle = '#cfd6de'; g.lineWidth = Wd * .7; g.lineCap = 'round';
+      g.beginPath(); g.moveTo(-L * .1, 0); g.lineTo(L * .55, 0); g.stroke();
+      g.beginPath();
+      g.moveTo(L * .55, 0); g.lineTo(L * .78, -Wd * .55); g.lineTo(L * .78, Wd * .55);
+      g.closePath();
+      g.fillStyle = '#e6ecf3'; g.fill();
+      g.beginPath();
+      g.moveTo(-L * .1, -Wd * .5); g.lineTo(-L * .52, -Wd * 1.5); g.lineTo(-L * .38, -Wd * .1);
+      g.closePath();
+      g.fillStyle = '#c8442f'; g.fill();
+      g.beginPath();
+      g.moveTo(-L * .1, Wd * .5); g.lineTo(-L * .52, Wd * 1.5); g.lineTo(-L * .38, Wd * .1);
+      g.closePath();
+      g.fillStyle = '#a53422'; g.fill();
+      g.restore();
+    }
+
+    function drawHand(g){
+      const p = preview();
+      if (!p) return;
+      const endX = geo.cx + Math.cos(p.ang) * p.range;
+      const endY = geo.handY + Math.sin(p.ang) * p.range;
+
+      g.save();
+      g.setLineDash([7, 7]);
+      g.strokeStyle = 'rgba(255,212,137,.42)';
+      g.lineWidth = 1.6;
+      g.beginPath(); g.moveTo(geo.cx, geo.handY); g.lineTo(endX, endY); g.stroke();
+      g.setLineDash([]);
+      g.beginPath(); g.arc(endX, endY, 13, 0, 7);
+      g.strokeStyle = 'rgba(255,212,137,.55)'; g.lineWidth = 1.4; g.stroke();
+      g.beginPath(); g.arc(endX, endY, 2.6, 0, 7);
+      g.fillStyle = '#ffcf7a'; g.fill();
+
+      // 力度弧
+      const cl = Math.min(1, p.power);
+      g.beginPath(); g.arc(geo.cx, geo.handY, 40, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * cl);
+      g.strokeStyle = cl > .92 ? 'rgba(232,80,60,.9)' : 'rgba(255,196,110,.85)';
+      g.lineWidth = 4; g.lineCap = 'round'; g.stroke();
+      g.font = '900 12px ui-sans-serif,system-ui,sans-serif';
+      g.textAlign = 'center';
+      g.fillStyle = 'rgba(255,212,137,.9)';
+      g.fillText('力度 ' + Math.round(cl * 100) + '%', geo.cx, geo.handY + 66);
+      g.textAlign = 'left';
+      g.restore();
+    }
+
+    function drawDarts(g){
+      for (const d of darts){
+        const t = Math.min(1, d.t);
+        const e = 1 - Math.pow(1 - t, 2.2);
+        const x = d.sx + (d.tx - d.sx) * e;
+        const y = d.sy + (d.ty - d.sy) * e;
+
+        g.beginPath();
+        d.trail.forEach((p, i) => { i ? g.lineTo(p.x, p.y) : g.moveTo(p.x, p.y) });
+        g.strokeStyle = 'rgba(255,214,150,.35)';
+        g.lineWidth = 2;
+        g.stroke();
+
+        dartShape(g, x, y, d.ang, 1);
+      }
+      // 扎在板上的飞镖（渐隐）
+      for (const s of stuck){
+        g.globalAlpha = Math.max(0, Math.min(1, s.life));
+        dartShape(g, s.x, s.y, s.ang, 1);
+        g.globalAlpha = 1;
+      }
+    }
+
+    function drawFx(g){
+      for (const s of sparks){
+        g.globalAlpha = Math.max(0, s.life);
+        g.beginPath(); g.arc(s.x, s.y, 2.6 * s.life + .6, 0, 7);
+        g.fillStyle = s.color; g.fill();
+      }
+      g.globalAlpha = 1;
+      for (const f of floats){
+        g.globalAlpha = Math.max(0, Math.min(1, f.life));
+        g.font = '900 ' + f.size + 'px ui-sans-serif,system-ui,sans-serif';
+        g.textAlign = 'center';
+        g.fillStyle = f.color;
+        g.fillText(f.txt, f.x, f.y);
+      }
+      g.globalAlpha = 1;
+      g.textAlign = 'left';
+    }
+
+    function drawStall(g){
+      // 柜台：只露出上面一小条，把"手"挡在后面
+      const topY = H * 0.945, half = Math.min(W * .42, 380);
+      g.beginPath();
+      g.moveTo(geo.cx - half, topY); g.lineTo(geo.cx + half, topY);
+      g.lineTo(geo.cx + half * 1.06, H); g.lineTo(geo.cx - half * 1.06, H);
+      g.closePath();
+      const tg = g.createLinearGradient(0, topY, 0, H);
+      tg.addColorStop(0, '#c79a63'); tg.addColorStop(.35, '#9a6a3c'); tg.addColorStop(1, '#4a2e15');
+      g.fillStyle = tg; g.fill();
+      g.strokeStyle = 'rgba(255,226,180,.40)'; g.lineWidth = 1.2; g.stroke();
+
+      g.font = '900 13px ui-sans-serif,system-ui,sans-serif';
+      g.textAlign = 'center';
+      g.fillStyle = 'rgba(60,36,14,.55)';
+      g.fillText('10 币 · 8 支', geo.cx, topY + 20);
+      g.textAlign = 'left';
+    }
+
+    function draw(){
+      const g = cv.getContext('2d');
+      g.clearRect(0, 0, W, H);
+      drawWall(g);
+      drawBoard(g);
+      balloons.forEach(b => drawBalloon(g, b));
+      drawDarts(g);
+      drawStall(g);
+      if (phase !== 'over'){
+        dartShape(g, geo.cx, geo.handY, drag ? (preview() || { ang: -Math.PI / 2 }).ang : -Math.PI / 2, 1);
+        if (phase === 'playing') drawHand(g);
+        if (phase === 'playing' && !drag && left > 0){
+          g.font = '900 12px ui-sans-serif,system-ui,sans-serif';
+          g.textAlign = 'center';
+          g.fillStyle = 'rgba(203,189,165,.55)';
+          g.fillText('按住 → 甩出去 → 松手', geo.cx, geo.handY - 96);
+          g.textAlign = 'left';
+        }
+      }
+      drawFx(g);
+    }
+
+    function loop(ts){
+      if (dead) return;
+      raf = requestAnimationFrame(loop);
+      const dt = Math.min((last ? ts - last : 16) / 1000, .05);
+      last = ts;
+      update(dt);
+      draw();
+    }
+
+    /* ---------------- 交互 ---------------- */
+    function toLocal(e){
+      const r = cv.getBoundingClientRect();
+      return { x: (e.clientX - r.left) * (W / r.width), y: (e.clientY - r.top) * (H / r.height) };
+    }
+    function onDown(e){
+      e.preventDefault();
+      if (phase !== 'playing' || left <= 0) return;
+      const p = toLocal(e);
+      const now = performance.now();
+      drag = { x0: p.x, y0: p.y, x1: p.x, y1: p.y, t0: now, t1: now, peak: 0 };
+      cv.setPointerCapture && cv.setPointerCapture(e.pointerId);
+    }
+    function onMove(e){
+      if (!drag) return;
+      const p = toLocal(e);
+      const now = performance.now();
+      const dtm = Math.max(0.006, (now - drag.t1) / 1000);
+      const inst = Math.hypot(p.x - drag.x1, p.y - drag.y1) / dtm;
+      if (inst > drag.peak) drag.peak = inst;
+      drag.x1 = p.x; drag.y1 = p.y; drag.t1 = now;
+    }
+    function onUp(e){
+      if (!drag) return;
+      const p = toLocal(e);
+      const now = performance.now();
+      const dtm = Math.max(0.006, (now - drag.t1) / 1000);
+      const inst = Math.hypot(p.x - drag.x1, p.y - drag.y1) / dtm;
+      if (inst > drag.peak) drag.peak = inst;
+      drag.x1 = p.x; drag.y1 = p.y; drag.t1 = now;
+      throwDart();
+    }
+    cv.addEventListener('pointerdown', onDown);
+    cv.addEventListener('pointermove', onMove);
+    cv.addEventListener('pointerup', onUp);
+    cv.addEventListener('pointercancel', () => { drag = null });
+    ovBtn.addEventListener('click', start);
+
+    /* ---------------- 侧栏 ---------------- */
+    const sidePanel = h('div', { class: 'panel' },
+      h('div', { class: 'panel-title' }, '飞 镖 扎 气 球'),
+      h('div', { class: 'hint', style: { textAlign: 'left', marginBottom: '12px' } },
+        '10 币一局、8 支飞镖。气球只有 10 个，但个个都很大——摊主把难度压在“甩”这一下上。'),
+      h('ol', { class: 'rules', style: { margin: '0 0 14px', paddingLeft: '18px', color: '#b3a794', fontSize: '12.5px', lineHeight: '2' } },
+        h('li', {}, '按住鼠标别松，往回一拉，再快速划出去松手——甩的方向就是飞镖的方向。'),
+        h('li', {}, '甩得越快飞得越远——力度取这一拖里最快的那一下，甩完再慢慢停住松手也不会掉力；力度低于 12% 算没甩出去，甩过头会从靶子上方飘过去。'),
+        h('li', {}, '拖拽时那条虚线就是预判落点，圈里是这一镖的大致位置——照着它调角度和力度。'),
+        h('li', {}, '每镖还有 0.6° 的角度误差和 3% 的力度误差，看着准也可能擦边。'),
+        h('li', {}, '8 支投完自动结算，按命中数发奖。')
+      ),
+      h('div', { class: 'panel-title', style: { margin: '4px 0 6px' } }, '奖 励 表'),
+      h('table', { class: 'tbl' },
+        h('thead', {}, h('tr', {}, h('th', {}, '命中'), h('th', {}, '奖励'), h('th', {}, '净收'))),
+        h('tbody', {},
+          TIERS.map(([n, v]) => h('tr', {},
+            h('td', {}, n + ' 个'),
+            h('td', { class: v >= 28 ? 'hi' : '' }, v + ' 币'),
+            h('td', { class: v - COST >= 0 ? 'hi' : 'lo' }, (v - COST >= 0 ? '+' : '') + (v - COST) + ' 币')
+          )),
+          h('tr', {}, h('td', {}, '不足 2 个'), h('td', { class: 'lo' }, '0 币'), h('td', { class: 'lo' }, '-' + COST + ' 币'))
+        )
+      ),
+      h('div', { class: 'note', style: { marginTop: '14px' } },
+        h('b', {}, '摊主的账：'), '每镖命中率记作 p，一局期望返还 = 28·P(8 中) + 10·P(6~7 中) + 3·P(4~5 中) + 1·P(2~3 中)，再减 10 币成本。p = 0.7 时净亏 2.2 币，p = 0.75 时净亏 0.5 币，',
+        h('b', {}, 'p ≈ 0.762 才打平'),
+        '。气球做大是为了让你觉得“这不难”，但档位之间的落差（8 中 28、7 中只有 10）刚好把这口气吃掉。')
+    );
+
+    root.append(
+      h('div', { class: 'game-grid' },
+        h('div', { class: 'panel', style: { padding: '12px' } }, wrap),
+        sidePanel
+      )
+    );
+
+    /* ---------------- 启动 ---------------- */
+    balloons = buildBalloons();
+    layout();
+    const ro = new ResizeObserver(() => { if (!dead) layout() });
+    ro.observe(wrap);
+    window.addEventListener('resize', layout);
+    raf = requestAnimationFrame(loop);
+
+    return () => {
+      dead = true;
+      cancelAnimationFrame(raf);
+      ro.disconnect();
+      window.removeEventListener('resize', layout);
+    };
+  }
+
+  return {
+    id: 'dart',
+    name: '飞镖扎气球',
+    emoji: '🎯',
+    tagline: '按住鼠标往回拉，甩出去松手——方向由起止点决定，远近由你甩得多快决定。',
+    tags: ['技巧', '手速', '概率'],
+    version: '1.0.0',
+    mount
+  };
+})();
+Arcade.register(GAME_DART);
 
 /* ---------------------------------------------------------------
    9. 启动
