@@ -488,6 +488,16 @@ table.tbl td.pay{color:#ff8a6b; font-weight:800}
 .ammo-row i.used{background:#40372c; box-shadow:none}
 
 /* ============================================================
+   5.6 推币机
+   ============================================================ */
+.coin-canvas{display:block; width:100%; aspect-ratio:4/3; cursor:pointer; touch-action:none}
+@media (max-width:620px){
+  .coin-canvas{aspect-ratio:1/1.04}
+}
+.coin-hint{position:absolute; left:0; right:0; bottom:10px; text-align:center; pointer-events:none;
+  font-size:11.5px; font-weight:700; letter-spacing:.05em; color:rgba(255,212,137,.34)}
+
+/* ============================================================
    6. 文档页
    ============================================================ */
 .doc{max-width:820px}
@@ -1001,6 +1011,7 @@ const DOC_HTML = `
   <li>指针事件用 <code>pointermove / pointerdown</code>，画布加 <code>touch-action:none</code>，手机上才不会跟着页面滚。</li>
   <li>拖拽/甩投类（飞镖）：<code>pointerdown</code> 记起点，<code>pointermove</code> 存采样点（只留最近 140ms），<code>pointerup</code> 用"末速度"结算方向和射程。射程别直接用像素位移，而是把速度归一化成距离（<code>射程 = 最远距离 × (v / (画布高×2.6))^1.4</code>）；参考速度按画布高度归一化，写死像素数在手机上就失灵。</li>
 </ul>
+<p>想要立体感又不愿意引入 three.js（推币机就是这么做的）：自己写一个 <code>P(x,y,z)</code> 针孔投影——相机位置 + 注视点算出前向 <code>f</code>、右向 <code>r</code>、上向 <code>u</code>，<code>cz = v·f</code>，屏幕坐标 <code>=(cx·focal/cz, −cy·focal/cz)</code>，<code>focal ≈ 画布高×1.36</code>。物理照样在 <code>x–z</code> 平面上算二维圆盘碰撞，只在画的时候投影——比真 3D 简单一个数量级，手感却够用。注意：越靠近镜头 <code>cz</code> 越小、<code>focal/cz</code> 放大越凶，靠近镜头的前景（托盘、落币）很容易被推出画布，绘制前先 <code>cz</code> 截断或用 <code>Math.min</code> 钳住坐标。</p>
 <p>想给同一个游戏做多套场景/变体（打气球就有「环形靶」和「气球墙」两个靶场），别复制一份游戏：把差异收进一个 <code>scene</code> 变量，<code>ctx.store.set('scene', s)</code> 记住选择，布局、生成、绘制各写一个分支就够了——共用同一套子弹、命中、结算逻辑，奖励表永远只有一份。</p>
 
 <h2>目录约定</h2>
@@ -3380,6 +3391,773 @@ const GAME_DART = (function(){
   };
 })();
 Arcade.register(GAME_DART);
+
+/* ================================================================
+   8.6 游戏四：推币机（自己算透视的 3D，不依赖 three.js）
+   ================================================================ */
+const GAME_COIN = (function(){
+  const COST = 2;                 // 投一枚
+  const PAY  = 1;                 // 掉出一枚回 1 币
+  const BONUS_N = 5, BONUS = 5;   // 一口气掉 5 枚以上，再送 5 币彩金
+  const R = 0.172, TH = 0.036;    // 币半径 / 厚度（世界单位：台面宽 4.4）
+  const TW = 4.4, TD = 3.4;       // 台面宽 / 深（z = 0 是前沿，z = TD 是后墙）
+  const PUSH_MIN = 1.86, PUSH_MAX = 2.58, PUSH_T = 3.4;   // 推板行程与周期
+  const DROP_Y = 1.30, GRAV = 16;
+  const START_COINS = 72, MAX_COINS = 190;
+  const EYE = { x: 0, y: 3.2, z: -3.2 }, LOOK = { x: 0, y: 0.1, z: 1.55 };
+
+  /* -------- 小工具：向量 -------- */
+  const sub = (a, b) => ({ x: a.x - b.x, y: a.y - b.y, z: a.z - b.z });
+  const cross = (a, b) => ({ x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x });
+  const norm = a => { const l = Math.hypot(a.x, a.y, a.z) || 1; return { x: a.x / l, y: a.y / l, z: a.z / l } };
+  const smooth = x => { x = Math.max(0, Math.min(1, x)); return x * x * (3 - 2 * x) };
+
+  function mount(root, ctx){
+    const h = ctx.h, toast = ctx.toast, sound = ctx.sound, wallet = ctx.wallet;
+
+    let dead = false, raf = 0, last = 0;
+    let W = 0, H = 0, dpr = 1, focal = 600;
+    let phase = 'ready';
+    let coins = [], falls = [], sparks = [], floats = [];
+    let pz = PUSH_MAX, pv = 0, tPush = 0, tAll = 0;
+    let shake = 0, flash = 0;
+    let drops = 0, outs = 0, earned = 0, cascade = 0, cascadeT = -9;
+    let bestRun = ctx.store.get('bestRun', 0);
+    let cam = { f: { x: 0, y: 0, z: 1 }, r: { x: 1, y: 0, z: 0 }, u: { x: 0, y: 1, z: 0 } };
+    const audio = { ac: null, gain: null, osc: null, buf: null };
+
+    /* ---------------- DOM ---------------- */
+    const cv = h('canvas', { class: 'coin-canvas' });
+    const hudDrops = h('b', {}, '0');
+    const hudOuts  = h('b', {}, '0');
+    const hudNet   = h('b', {}, '0');
+    const hudBest  = h('b', {}, String(bestRun));
+    const hud = h('div', { class: 'shoot-hud' },
+      h('div', { class: 'grp' },
+        h('span', { class: 'pill' }, '投 ', hudDrops, ' 枚'),
+        h('span', { class: 'pill' }, '掉出 ', hudOuts, ' 枚'),
+        h('span', { class: 'pill' }, '收支 ', hudNet)
+      ),
+      h('div', { class: 'grp' }, h('span', { class: 'pill' }, '最高连掉 ', hudBest, ' 枚'))
+    );
+    const hint = h('div', { class: 'coin-hint' }, '点台面投币 · 2 币一枚 · 掉出一枚回 1 币');
+
+    const ovTitle = h('div', { class: 'big' }, '推 币 机');
+    const ovBody  = h('p', {},
+      '2 币投一枚，硬币从你点的位置落下去。推板一直在往前顶，把整面币墙推出前沿——掉下来一枚回 1 币，一口气掉 5 枚以上再送 5 币。');
+    const ovBtn = h('button', { class: 'btn-play' }, '开 机');
+    const ov = h('div', { class: 'shoot-overlay' }, h('div', { class: 'shoot-panel' }, ovTitle, ovBody, ovBtn));
+
+    const wrap = h('div', { class: 'shoot-wrap' }, cv, hud, hint, ov);
+
+    /* ---------------- 投影 ---------------- */
+    function layout(){
+      const rect = cv.getBoundingClientRect();
+      W = rect.width || 640;
+      H = rect.height || W * 0.75;
+      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      cv.width = Math.round(W * dpr);
+      cv.height = Math.round(H * dpr);
+      cv.getContext('2d').setTransform(dpr, 0, 0, dpr, 0, 0);
+      focal = H * 1.36;
+      const f = norm(sub(LOOK, EYE));
+      const r = norm(cross({ x: 0, y: 1, z: 0 }, f));
+      cam = { f, r, u: cross(f, r) };
+    }
+
+    // 世界坐标 → 屏幕坐标（针孔透视）
+    function P(x, y, z){
+      const vx = x - EYE.x, vy = y - EYE.y, vz = z - EYE.z;
+      const cz = vx * cam.f.x + vy * cam.f.y + vz * cam.f.z;
+      const cx = vx * cam.r.x + vy * cam.r.y + vz * cam.r.z;
+      const cy = vx * cam.u.x + vy * cam.u.y + vz * cam.u.z;
+      const k = focal / Math.max(0.05, cz);
+      return { x: W / 2 + cx * k, y: H / 2 - cy * k, z: cz };
+    }
+    // 屏幕坐标 → 台面（y=0）上的世界坐标；投币再从那个点正上方落下
+    function pick(sx, sy){
+      const nx = (sx - W / 2) / focal, ny = -(sy - H / 2) / focal;
+      const dx = cam.r.x * nx + cam.u.x * ny + cam.f.x;
+      const dy = cam.r.y * nx + cam.u.y * ny + cam.f.y;
+      const dz = cam.r.z * nx + cam.u.z * ny + cam.f.z;
+      const t = (0 - EYE.y) / dy;
+      return { x: EYE.x + dx * t, z: EYE.z + dz * t };
+    }
+
+    function poly(g, pts, fill, stroke, lw){
+      g.beginPath();
+      pts.forEach((p, i) => i ? g.lineTo(p.x, p.y) : g.moveTo(p.x, p.y));
+      g.closePath();
+      if (fill){ g.fillStyle = fill; g.fill() }
+      if (stroke){ g.strokeStyle = stroke; g.lineWidth = lw || 1; g.stroke() }
+    }
+
+    /* ---------------- 画机柜 ---------------- */
+    function drawCabinet(g){
+      // 后墙（机器内部）
+      const w0 = P(-TW / 2 - .2, 0, TD), w1 = P(TW / 2 + .2, 0, TD),
+            w2 = P(TW / 2 + .2, 1.06, TD), w3 = P(-TW / 2 - .2, 1.06, TD);
+      const wg = g.createLinearGradient(0, w2.y, 0, w0.y);
+      wg.addColorStop(0, '#20160e');
+      wg.addColorStop(.55, '#161009');
+      wg.addColorStop(1, '#0d0906');
+      poly(g, [w0, w1, w2, w3], wg, 'rgba(255,205,130,.14)', 1.2);
+
+      // 墙上的灯带
+      const l1 = P(-TW / 2, .84, TD), l2 = P(TW / 2, .84, TD);
+      const lg = g.createLinearGradient(l1.x, l1.y, l2.x, l2.y);
+      lg.addColorStop(0, 'rgba(255,180,80,0)');
+      lg.addColorStop(.5, 'rgba(255,196,110,.5)');
+      lg.addColorStop(1, 'rgba(255,180,80,0)');
+      g.strokeStyle = lg; g.lineWidth = 2.4;
+      g.beginPath(); g.moveTo(l1.x, l1.y); g.lineTo(l2.x, l2.y); g.stroke();
+
+      // 招牌
+      const ta = P(0, .30, TD), tb = P(0, .60, TD);
+      const fs = Math.max(9, Math.abs(ta.y - tb.y) * .82);
+      g.font = '900 ' + fs + 'px ui-sans-serif,system-ui,sans-serif';
+      g.textAlign = 'center';
+      g.fillStyle = 'rgba(255,206,130,.30)';
+      g.fillText('推 币 机', ta.x, (ta.y + tb.y) / 2 + fs * .34);
+      g.textAlign = 'left';
+
+      // 侧板
+      [-1, 1].forEach(s => {
+        const x = s * (TW / 2 + .02);
+        poly(g, [P(x, 0, 0), P(x, 0, TD), P(x, .30, TD), P(x, .30, 0)],
+          s < 0 ? 'rgba(44,32,21,.92)' : 'rgba(29,21,14,.92)');
+        const a = P(x, .30, 0), b = P(x, .30, TD);
+        g.strokeStyle = 'rgba(255,205,130,.2)'; g.lineWidth = 1.4;
+        g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); g.stroke();
+      });
+    }
+
+    function drawTable(g){
+      const a = P(-TW / 2, 0, 0), b = P(TW / 2, 0, 0), c = P(TW / 2, 0, TD), d = P(-TW / 2, 0, TD);
+      const grd = g.createLinearGradient(0, d.y, 0, a.y);
+      grd.addColorStop(0, '#1b1410');
+      grd.addColorStop(.55, '#33241a');
+      grd.addColorStop(1, '#4a3322');
+      poly(g, [a, b, c, d], grd);
+
+      // 透视网格，卖点纵深感
+      g.strokeStyle = 'rgba(255,205,140,.055)'; g.lineWidth = 1;
+      for (let i = 1; i < 9; i++){
+        const z = TD * i / 9;
+        const p1 = P(-TW / 2, 0, z), p2 = P(TW / 2, 0, z);
+        g.beginPath(); g.moveTo(p1.x, p1.y); g.lineTo(p2.x, p2.y); g.stroke();
+      }
+      for (let i = 1; i < 10; i++){
+        const x = -TW / 2 + TW * i / 10;
+        const p1 = P(x, 0, 0), p2 = P(x, 0, TD);
+        g.beginPath(); g.moveTo(p1.x, p1.y); g.lineTo(p2.x, p2.y); g.stroke();
+      }
+
+      // 前沿的暖光
+      const fg = g.createLinearGradient(0, a.y, 0, d.y);
+      fg.addColorStop(0, 'rgba(255,180,90,.14)');
+      fg.addColorStop(.35, 'rgba(255,180,90,0)');
+      poly(g, [a, b, c, d], fg);
+    }
+
+    function drawPusher(g){
+      const TOP = .34, x0 = -TW / 2 + .05, x1 = TW / 2 - .05;
+      const zb = Math.min(TD, pz + 1.0);
+
+      // 板后方的机内暗区
+      const i1 = P(x0, .02, zb), i2 = P(x1, .02, zb), i3 = P(x1, .02, TD), i4 = P(x0, .02, TD);
+      poly(g, [i1, i2, i3, i4], 'rgba(6,5,4,.9)');
+
+      // 顶面（钢板）
+      const t1 = P(x0, TOP, pz), t2 = P(x1, TOP, pz), t3 = P(x1, TOP, zb), t4 = P(x0, TOP, zb);
+      const tg = g.createLinearGradient(0, t1.y, 0, t3.y);
+      tg.addColorStop(0, '#3a3e44');
+      tg.addColorStop(.5, '#25282c');
+      tg.addColorStop(1, '#14171a');
+      poly(g, [t1, t2, t3, t4], tg, 'rgba(255,255,255,.05)', 1);
+
+      // 顶面拉丝 + 几道深槽
+      g.strokeStyle = 'rgba(255,255,255,.03)'; g.lineWidth = 1;
+      for (let i = 1; i < 7; i++){
+        const z = pz + (zb - pz) * i / 7;
+        const a = P(x0, TOP, z), b = P(x1, TOP, z);
+        g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); g.stroke();
+      }
+      g.strokeStyle = 'rgba(0,0,0,.30)'; g.lineWidth = 2;
+      [.34, .68].forEach(k => {
+        const z = pz + (zb - pz) * k;
+        const a = P(x0, TOP, z), b = P(x1, TOP, z);
+        g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); g.stroke();
+      });
+
+      // 前面板
+      const f1 = P(x0, TOP, pz), f2 = P(x1, TOP, pz), f3 = P(x1, 0, pz), f4 = P(x0, 0, pz);
+      const fg = g.createLinearGradient(0, f1.y, 0, f4.y);
+      fg.addColorStop(0, '#6a7078');
+      fg.addColorStop(.4, '#43484e');
+      fg.addColorStop(1, '#1f2327');
+      poly(g, [f1, f2, f3, f4], fg);
+
+      // 面板上的散热槽
+      g.strokeStyle = 'rgba(0,0,0,.35)'; g.lineWidth = 1.2;
+      for (let i = 1; i < 4; i++){
+        const y = f1.y + (f4.y - f1.y) * i / 4;
+        g.beginPath(); g.moveTo(f1.x + 6, y); g.lineTo(f2.x - 6, y); g.stroke();
+      }
+
+      // 前缘金边 + 板下阴影
+      g.strokeStyle = 'rgba(255,206,120,.6)'; g.lineWidth = 2;
+      g.beginPath(); g.moveTo(f1.x, f1.y); g.lineTo(f2.x, f2.y); g.stroke();
+      const sg = g.createLinearGradient(0, f3.y, 0, f3.y + 20);
+      sg.addColorStop(0, 'rgba(0,0,0,.5)'); sg.addColorStop(1, 'rgba(0,0,0,0)');
+      poly(g, [f4, f3, P(x1, 0, pz - .2), P(x0, 0, pz - .2)], sg);
+    }
+
+    function drawCoins(g){
+      const list = [];
+      for (const c of coins){
+        const p = P(c.x, c.y + TH * .5, c.z);
+        if (p.z < .2) continue;
+        list.push({ c, p });
+      }
+      list.sort((A, B) => B.p.z - A.p.z);
+      for (const it of list) drawCoin(g, it.p, it.c);
+    }
+
+    function drawCoin(g, p, c){
+      const rx = focal * R / p.z, ry = rx * .335;
+      if (rx < .7) return;
+      // 影子
+      g.beginPath(); g.ellipse(p.x + rx * .05, p.y + ry * 1.0, rx * .96, ry * .9, 0, 0, 7);
+      g.fillStyle = 'rgba(0,0,0,.36)'; g.fill();
+      // 侧壁（薄）
+      g.beginPath(); g.ellipse(p.x, p.y + ry * .34, rx * .99, ry, 0, 0, 7);
+      g.fillStyle = '#77500f'; g.fill();
+      // 顶面
+      const hi = c ? (c.hi || 0) : 0;
+      const gr = g.createRadialGradient(p.x - rx * .34, p.y - ry * .5 - hi * ry * .2, rx * .06, p.x, p.y, rx * 1.05);
+      gr.addColorStop(0, '#fff8dc');
+      gr.addColorStop(.4, '#f0c25c');
+      gr.addColorStop(1, '#9e6a18');
+      g.beginPath(); g.ellipse(p.x, p.y, rx, ry, 0, 0, 7);
+      g.fillStyle = gr; g.fill();
+      // 币面内圈
+      g.beginPath(); g.ellipse(p.x, p.y, rx * .58, ry * .58, 0, 0, 7);
+      g.strokeStyle = 'rgba(120,76,14,.26)'; g.lineWidth = Math.max(.4, rx * .05); g.stroke();
+      // 边光
+      g.beginPath(); g.ellipse(p.x, p.y, rx * .96, ry * .96, 0, 0, 7);
+      g.strokeStyle = 'rgba(255,244,205,.62)'; g.lineWidth = Math.max(.4, rx * .085); g.stroke();
+      // 偶尔的反光点
+      if (rx > 6){
+        const ph = ((c ? c.gl : p.x) * .37 + tAll * .55) % 4.2;
+        if (ph < .16){
+          const a = 1 - ph / .16;
+          g.globalAlpha = a * .9;
+          g.beginPath(); g.arc(p.x - rx * .3, p.y - ry * .35, Math.max(.8, rx * .16), 0, 7);
+          g.fillStyle = '#fffdf2'; g.fill();
+          g.globalAlpha = 1;
+        }
+      }
+    }
+
+    function drawFalls(g){
+      for (const f of falls){
+        const p = P(f.x, f.y + TH * .5, f.z);
+        if (p.z < .2) continue;
+        g.globalAlpha = Math.max(0, Math.min(1, f.life));
+        drawCoin(g, p, null);
+        g.globalAlpha = 1;
+      }
+    }
+
+    /* ---------------- 画回收托盘 ---------------- */
+    const TRAY_Y = -.36;
+
+    function drawTrayBase(g){
+      // 台面前沿的立面
+      const e1 = P(-TW / 2, 0, 0), e2 = P(TW / 2, 0, 0), e3 = P(TW / 2, TRAY_Y, 0), e4 = P(-TW / 2, TRAY_Y, 0);
+      const eg = g.createLinearGradient(0, e1.y, 0, e4.y);
+      eg.addColorStop(0, '#241a11');
+      eg.addColorStop(.35, '#120c08');
+      eg.addColorStop(1, '#080605');
+      poly(g, [e1, e2, e3, e4], eg);
+
+      // 托盘底（斜着朝观众）
+      const t1 = P(-TW / 2, TRAY_Y, 0), t2 = P(TW / 2, TRAY_Y, 0),
+            t3 = P(TW / 2 + .12, TRAY_Y, -1.0), t4 = P(-TW / 2 - .12, TRAY_Y, -1.0);
+      const tg = g.createLinearGradient(0, t1.y, 0, t4.y);
+      tg.addColorStop(0, '#1a120c');
+      tg.addColorStop(.6, '#100b07');
+      tg.addColorStop(1, '#070505');
+      poly(g, [t1, t2, t3, t4], tg);
+
+      // 托盘里的暖光
+      const gl = P(0, TRAY_Y, -.42);
+      const rg = g.createRadialGradient(gl.x, gl.y, 2, gl.x, gl.y, Math.max(90, W * .34));
+      rg.addColorStop(0, 'rgba(255,196,110,.30)');
+      rg.addColorStop(.55, 'rgba(255,180,95,.10)');
+      rg.addColorStop(1, 'rgba(255,190,105,0)');
+      g.fillStyle = rg; g.fillRect(0, gl.y - W * .34, W, W * .7);
+    }
+
+    function drawTrayRim(g){
+      // 槽口金边
+      const a = P(-TW / 2, 0, 0), b = P(TW / 2, 0, 0);
+      const lg = g.createLinearGradient(a.x, a.y, b.x, b.y);
+      lg.addColorStop(0, 'rgba(255,206,120,.18)');
+      lg.addColorStop(.5, 'rgba(255,220,150,.8)');
+      lg.addColorStop(1, 'rgba(255,206,120,.18)');
+      g.strokeStyle = lg; g.lineWidth = 2.2;
+      g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); g.stroke();
+
+      // 托盘前挡
+      const t3 = P(TW / 2 + .12, TRAY_Y, -1.0), t4 = P(-TW / 2 - .12, TRAY_Y, -1.0);
+      const p1 = P(TW / 2 + .12, TRAY_Y - .16, -1.0), p2 = P(-TW / 2 - .12, TRAY_Y - .16, -1.0);
+      poly(g, [t4, t3, p1, p2], 'rgba(14,10,7,.96)', 'rgba(255,206,120,.22)', 1.2);
+    }
+
+    function drawFx(g){
+      g.globalCompositeOperation = 'lighter';
+      for (const s of sparks){
+        g.globalAlpha = Math.max(0, Math.min(1, s.life)) * .9;
+        g.beginPath(); g.arc(s.x, s.y, s.r * s.life + .6, 0, 7);
+        g.fillStyle = s.color; g.fill();
+      }
+      g.globalAlpha = 1;
+      g.globalCompositeOperation = 'source-over';
+      for (const f of floats){
+        g.globalAlpha = Math.max(0, Math.min(1, f.life * 1.4));
+        g.font = '900 ' + f.size + 'px ui-sans-serif,system-ui,sans-serif';
+        g.textAlign = 'center';
+        g.fillStyle = f.color;
+        g.fillText(f.txt, f.x, f.y);
+      }
+      g.globalAlpha = 1; g.textAlign = 'left';
+    }
+
+    function render(){
+      const g = cv.getContext('2d');
+      g.setTransform(dpr, 0, 0, dpr, 0, 0);
+      g.clearRect(0, 0, W, H);
+
+      const bg = g.createLinearGradient(0, 0, 0, H);
+      bg.addColorStop(0, '#1a1209');
+      bg.addColorStop(.55, '#0d0906');
+      bg.addColorStop(1, '#060403');
+      g.fillStyle = bg; g.fillRect(0, 0, W, H);
+      const halo = g.createRadialGradient(W / 2, H * .40, 8, W / 2, H * .40, Math.max(W, H) * .62);
+      halo.addColorStop(0, 'rgba(255,186,90,.16)');
+      halo.addColorStop(1, 'rgba(255,186,90,0)');
+      g.fillStyle = halo; g.fillRect(0, 0, W, H);
+
+      g.save();
+      if (shake > .03) g.translate((Math.random() - .5) * shake * 4, (Math.random() - .5) * shake * 3);
+
+      drawCabinet(g);
+      drawTable(g);
+      drawPusher(g);
+      drawCoins(g);
+      drawGhost(g);
+      drawTrayBase(g);
+      drawFalls(g);
+      drawTrayRim(g);
+      drawFx(g);
+      g.restore();
+
+      if (flash > .01){
+        g.fillStyle = 'rgba(255,240,200,' + Math.min(.55, flash * .55) + ')';
+        g.fillRect(0, 0, W, H);
+      }
+    }
+
+    /* ---------------- 声音（自家合成，金属声） ---------------- */
+    function audioInit(){
+      if (audio.ac || !(window.AudioContext || window.webkitAudioContext)) return;
+      try { audio.ac = new (window.AudioContext || window.webkitAudioContext)() } catch (e){ return }
+      if (audio.ac.state === 'suspended') audio.ac.resume();
+      const buf = audio.ac.createBuffer(1, 2048, audio.ac.sampleRate);
+      const d = buf.getChannelData(0);
+      for (let i = 0; i < 2048; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / 2048, 2.4);
+      audio.buf = buf;
+    }
+
+    function clink(vol, pitch, delay){
+      const ac = audio.ac;
+      if (!ac) return;
+      const t = ac.currentTime + (delay || 0);
+      const out = ac.createGain();
+      out.gain.setValueAtTime(0, t);
+      out.gain.linearRampToValueAtTime(vol, t + .004);
+      out.gain.exponentialRampToValueAtTime(.0001, t + .22);
+      out.connect(ac.destination);
+      [1, 2.71, 4.63].forEach((m, i) => {
+        const o = ac.createOscillator();
+        o.type = 'triangle';
+        o.frequency.value = 1680 * pitch * m * (0.99 + Math.random() * .02);
+        const gg = ac.createGain();
+        gg.gain.value = 1 / (1.6 + i * 1.6);
+        o.connect(gg); gg.connect(out);
+        o.start(t); o.stop(t + .24);
+      });
+      if (audio.buf){
+        const s = ac.createBufferSource();
+        s.buffer = audio.buf;
+        const hp = ac.createBiquadFilter();
+        hp.type = 'highpass'; hp.frequency.value = 3400;
+        const ng = ac.createGain(); ng.gain.value = vol * .9;
+        s.connect(hp); hp.connect(ng); ng.connect(ac.destination);
+        s.start(t);
+      }
+    }
+
+    function motorStart(){
+      const ac = audio.ac;
+      if (!ac || audio.osc) return;
+      const o = ac.createOscillator();
+      o.type = 'sawtooth'; o.frequency.value = 46;
+      const lp = ac.createBiquadFilter();
+      lp.type = 'lowpass'; lp.frequency.value = 220;
+      const gg = ac.createGain(); gg.gain.value = .03;
+      o.connect(lp); lp.connect(gg); gg.connect(ac.destination);
+      o.start();
+      audio.osc = o; audio.gain = gg;
+    }
+
+    function audioStop(){
+      if (audio.osc){ try { audio.osc.stop() } catch (e){} audio.osc = null }
+      audio.gain = null;
+      if (audio.ac){ try { audio.ac.close() } catch (e){} audio.ac = null }
+    }
+
+    /* ---------------- 特效 ---------------- */
+    function addSparks(p, n, color, power){
+      const pw = power || 1;
+      for (let i = 0; i < n; i++){
+        const a = Math.random() * Math.PI * 2, sp = (30 + Math.random() * 90) * pw;
+        sparks.push({ x: p.x, y: p.y, vx: Math.cos(a) * sp, vy: -Math.abs(Math.sin(a)) * sp - 20,
+                      life: .5 + Math.random() * .5, r: 1.4 + Math.random() * 1.8, color });
+      }
+      if (sparks.length > 320) sparks.splice(0, sparks.length - 320);
+    }
+    function addFloat(p, txt, color, size){
+      floats.push({ x: p.x, y: p.y, txt, color: color || '#ffd489', size: size || 15, life: 1 });
+    }
+
+    function drawGhost(g){
+      if (!hover || phase !== 'playing') return;
+      const { x, z } = hoverTarget(hover.x, hover.z);
+      const top = P(x, DROP_Y, z), ground = P(x, 0, z);
+      // 落点光圈
+      const rx = focal * R / ground.z, ry = rx * .335;
+      g.beginPath(); g.ellipse(ground.x, ground.y, rx * 1.12, ry * 1.12, 0, 0, 7);
+      g.strokeStyle = 'rgba(255,212,137,.55)'; g.lineWidth = 1.6;
+      g.setLineDash([4, 4]); g.stroke(); g.setLineDash([]);
+
+      // 下落虚线
+      g.beginPath(); g.moveTo(top.x, top.y); g.lineTo(ground.x, ground.y);
+      g.strokeStyle = 'rgba(255,212,137,.28)'; g.lineWidth = 1.2;
+      g.setLineDash([3, 6]); g.stroke(); g.setLineDash([]);
+
+      // 半透明的"待落"硬币
+      g.globalAlpha = .45;
+      drawCoin(g, top, null);
+      g.globalAlpha = 1;
+    }
+
+    /* ---------------- 物理 ---------------- */
+    function pairPass(){
+      const rr = R * 2, rr2 = rr * rr;
+      for (let i = 0; i < coins.length; i++){
+        const a = coins[i];
+        if (a.air) continue;
+        for (let j = i + 1; j < coins.length; j++){
+          const b = coins[j];
+          if (b.air) continue;
+          const dx = b.x - a.x, dz = b.z - a.z;
+          const d2 = dx * dx + dz * dz;
+          if (d2 >= rr2 || d2 < 1e-9) continue;
+          const d = Math.sqrt(d2), nx = dx / d, nz = dz / d;
+          const ov = (rr - d) * .5;
+          a.x -= nx * ov; a.z -= nz * ov;
+          b.x += nx * ov; b.z += nz * ov;
+          const rel = (a.vx - b.vx) * nx + (a.vz - b.vz) * nz;
+          if (rel > 0){
+            const imp = rel * .55;
+            a.vx -= nx * imp; a.vz -= nz * imp;
+            b.vx += nx * imp; b.vz += nz * imp;
+          }
+        }
+      }
+    }
+
+    function seed(){
+      coins = []; falls = []; sparks = []; floats = [];
+      const lim = TW / 2 - R;
+      const perRow = 12, rows = Math.ceil(START_COINS / perRow);
+      for (let i = 0; i < START_COINS; i++){
+        const row = Math.floor(i / perRow), col = i % perRow;
+        const off = (row % 2) * (lim * 2) / perRow * .5;      // 错开半个格，像真币堆
+        coins.push({
+          x: -lim + (col + .5) * (lim * 2) / perRow + off + (Math.random() - .5) * R * 1.1,
+          y: TH * .5,
+          z: PUSH_MAX - R - .16 - row * (R * 2.12) + (Math.random() - .5) * R * .8,
+          vx: 0, vz: 0, vy: 0, air: false,
+          hi: Math.random() - .5, gl: Math.random() * 20
+        });
+        if (coins[coins.length - 1].x > lim) coins[coins.length - 1].x = lim;
+      }
+      for (let k = 0; k < 140; k++) pairPass();
+    }
+
+    function land(c){
+      const p = P(c.x, c.y, c.z);
+      addSparks(p, 7, '#ffe6a8', 1);
+      clink(.10, .95 + Math.random() * .1);
+      shake = Math.max(shake, .55);
+      // 落地带一点冲击，把邻居撞散（推币机的手感就在这）
+      for (const o of coins){
+        if (o === c || o.air) continue;
+        const dx = o.x - c.x, dz = o.z - c.z, d = Math.hypot(dx, dz);
+        if (d < R * 3.4 && d > 1e-4){
+          const f = (1 - d / (R * 3.4)) * 1.9;
+          o.vx += dx / d * f; o.vz += dz / d * f;
+        }
+      }
+    }
+
+    function payOut(){
+      outs++; earned += PAY;
+      if (tAll - cascadeT > .45) cascade = 0;
+      cascadeT = tAll;
+      cascade++;
+      if (cascade > bestRun){ bestRun = cascade; ctx.store.set('bestRun', bestRun); hudBest.textContent = String(bestRun) }
+      const p = P(0, -.1, 0);
+      addFloat({ x: p.x + (Math.random() - .5) * W * .18, y: p.y - 10 }, '+1', '#ffe1a1', 14);
+      addSparks({ x: p.x + (Math.random() - .5) * W * .2, y: p.y }, 5, '#ffd489', 1.1);
+      clink(.16, 1 + cascade * .022);
+      shake = Math.max(shake, .5);
+      if (cascade === BONUS_N){
+        earned += BONUS;
+        flash = 1;
+        shake = Math.max(shake, 2.4);
+        addFloat({ x: W / 2, y: H * .55 }, '连掉 ' + BONUS_N + ' 枚 · 彩金 +' + BONUS, '#7ee0ae', 19);
+        for (let i = 0; i < 46; i++) setTimeout(() => addSparks(P(0, -.2, 0), 1, '#ffe6a8', 1.6), i * 12);
+        sound.big();
+      }
+      syncHud();
+    }
+
+    function physics(dt){
+      // 推板：前进 → 停一下 → 后退
+      const ph = (tPush % PUSH_T) / PUSH_T;
+      const e = ph < .46 ? smooth(ph / .46) : 1 - smooth((ph - .46) / .54);
+      const target = PUSH_MAX - (PUSH_MAX - PUSH_MIN) * e;
+      pv = (target - pz) / Math.max(dt, .001);
+      pz = target;
+
+      for (const c of coins){
+        if (c.air){
+          c.vy -= GRAV * dt;
+          c.y += c.vy * dt;
+          if (c.y <= TH * .5){
+            c.y = TH * .5;
+            if (c.vy < -1.2){ c.vy = -c.vy * .32; land(c) }
+            else { c.vy = 0; c.air = false }
+          }
+          continue;
+        }
+        const k = Math.pow(.05, dt);
+        c.vx *= k; c.vz *= k;
+        c.x += c.vx * dt; c.z += c.vz * dt;
+      }
+
+      for (let it = 0; it < 3; it++) pairPass();
+
+      const lim = TW / 2 - R;
+      for (let i = coins.length - 1; i >= 0; i--){
+        const c = coins[i];
+        if (c.air) continue;
+        if (c.x < -lim){ c.x = -lim; if (c.vx < 0) c.vx *= -.25 }
+        if (c.x > lim){ c.x = lim; if (c.vx > 0) c.vx *= -.25 }
+        if (c.z + R > pz){ c.z = pz - R; if (pv < 0) c.vz = Math.min(c.vz, pv) }
+        if (c.z < R * .25){
+          coins.splice(i, 1);
+          falls.push({ x: c.x, y: c.y, z: c.z, vx: c.vx * .45, vz: -.42, vy: .5, life: 1, land: false });
+          payOut();
+        }
+      }
+
+      const floorY = TRAY_Y + TH * .5;
+      for (let i = falls.length - 1; i >= 0; i--){
+        const f = falls[i];
+        if (!f.land){
+          f.vy -= GRAV * dt;
+          f.x += f.vx * dt; f.z += f.vz * dt; f.y += f.vy * dt;
+          if (f.z < -0.98){ f.z = -0.98; f.vz = 0 }
+          if (f.y <= floorY){
+            f.y = floorY;
+            if (f.vy < -.8){ f.vy = -f.vy * .26; f.vx *= .6; f.vz *= .6; clink(.05, 1.15) }
+            else { f.vy = 0; f.land = true; f.life = 1 }
+          }
+        } else {
+          f.life -= dt * .42;
+        }
+        if (f.life <= 0) falls.splice(i, 1);
+      }
+    }
+
+    function update(dt){
+      tAll += dt;
+      if (phase === 'playing'){ tPush += dt; physics(dt) }
+
+      for (const s of sparks){ s.life -= dt * 1.5; s.x += s.vx * dt; s.y += s.vy * dt; s.vy += 620 * dt }
+      sparks = sparks.filter(s => s.life > 0);
+      for (const f of floats){ f.life -= dt * .82; f.y -= 30 * dt }
+      floats = floats.filter(f => f.life > 0);
+      shake *= Math.pow(.0007, dt);
+      flash *= Math.pow(.0015, dt);
+
+      if (audio.gain) audio.gain.gain.value = .022 + .028 * Math.min(1, Math.abs(pv) / .55);
+    }
+
+    function loop(ts){
+      if (dead) return;
+      raf = requestAnimationFrame(loop);
+      const dt = Math.min(.033, last ? (ts - last) / 1000 : .016);
+      last = ts;
+      update(dt);
+      render();
+    }
+
+    /* ---------------- 交互 ---------------- */
+    let hover = null;
+
+    // 把点击/悬停的位置收敛成合法的投币点
+    function hoverTarget(wx, wz){
+      const lim = TW / 2 - R * 1.2;
+      const x = Math.max(-lim, Math.min(lim, wx));
+      const z = Math.max(.22, Math.min(pz - R - .12, wz));
+      return { x, z };
+    }
+
+    function onMove(e){
+      if (phase !== 'playing'){ hover = null; return }
+      const r = cv.getBoundingClientRect();
+      const w = pick(e.clientX - r.left, e.clientY - r.top);
+      hover = (w.z > TD + .8 || w.z < -.5) ? null : w;
+    }
+    function onLeave(){ hover = null }
+
+    function onDown(e){
+      e.preventDefault();
+      if (phase !== 'playing') return;
+      const r = cv.getBoundingClientRect();
+      const sx = (e.clientX - r.left), sy = (e.clientY - r.top);
+      const w = pick(sx, sy);
+      const lim = TW / 2 - R * 1.2;
+      if (coins.length >= MAX_COINS){ toast('桌面塞满了，等推板把它们推出去', 'warn'); return }
+      if (Math.abs(w.x) > lim + .5 || w.z > TD + 1.1 || w.z < -.6){ toast('点台面上投币', 'warn'); return }
+      if (!wallet.spend(COST)){ toast('游戏币不够了，右上角可以补币', 'warn'); return }
+
+      const { x, z } = hoverTarget(w.x, w.z);
+      coins.push({ x, y: DROP_Y, z, vx: 0, vz: 0, vy: 0, air: true,
+                   hi: Math.random() - .5, gl: Math.random() * 20 });
+      drops++;
+      shake = Math.max(shake, .35);
+      sound.tick();
+      addSparks(P(x, DROP_Y, z), 6, '#fff0c0', .8);
+      syncHud();
+    }
+
+    function syncHud(){
+      hudDrops.textContent = String(drops);
+      hudOuts.textContent = String(outs);
+      const net = earned - drops * COST;
+      hudNet.textContent = (net > 0 ? '+' : '') + net;
+      hudNet.style.color = net > 0 ? '#7ee0ae' : net < 0 ? '#e88' : '';
+    }
+
+    function start(){
+      audioInit(); motorStart();
+      phase = 'playing';
+      drops = 0; outs = 0; earned = 0; cascade = 0; cascadeT = -9;
+      tPush = 0; pz = PUSH_MAX;
+      seed();
+      syncHud();
+      ov.classList.add('hide');
+      hint.style.display = '';
+      sound.roll();
+    }
+
+    cv.addEventListener('pointerdown', onDown);
+    cv.addEventListener('pointermove', onMove);
+    cv.addEventListener('pointerleave', onLeave);
+    ovBtn.addEventListener('click', start);
+
+    /* ---------------- 侧栏 ---------------- */
+    const sidePanel = h('div', { class: 'panel' },
+      h('div', { class: 'panel-title' }, '推 币 机'),
+      h('div', { class: 'hint', style: { textAlign: 'left', marginBottom: '12px' } },
+        '整台机器只有一个动作：推板一路往前顶，把币墙顶出前沿。你花的钱，买的是“这一枚落在哪”。'),
+      h('ol', { class: 'rules', style: { margin: '0 0 14px', paddingLeft: '18px', color: '#b3a794', fontSize: '12.5px', lineHeight: '2' } },
+        h('li', {}, '点台面任意位置投一枚，2 币；硬币从那个点正上方落下，砸进币堆里。'),
+        h('li', {}, '推板每 3.4 秒一个来回，前进时把整排硬币往前挤，挤过前沿就掉进回收口。'),
+        h('li', {}, '掉出一枚回 1 币；一口气连掉 5 枚，再送 5 币彩金（连掉计数 0.45 秒内有效）。'),
+        h('li', {}, '投在币堆空处能把周围的币挤开，投在满处就是白搭——落点是唯一的技术点。'),
+        h('li', {}, '桌面会越推越空，空了就得继续投。想收手，随时离开这个摊位。')
+      ),
+      h('div', { class: 'panel-title', style: { margin: '4px 0 6px' } }, '赔 率'),
+      h('table', { class: 'tbl' },
+        h('thead', {}, h('tr', {}, h('th', {}, '情形'), h('th', {}, '收支'))),
+        h('tbody', {},
+          h('tr', {}, h('td', {}, '投 1 枚'), h('td', { class: 'lo' }, '-2 币')),
+          h('tr', {}, h('td', {}, '掉出 1 枚'), h('td', { class: 'hi' }, '+1 币')),
+          h('tr', {}, h('td', {}, '连掉 5 枚'), h('td', { class: 'hi' }, '+5 币彩金'))
+        )
+      ),
+      h('div', { class: 'note', style: { marginTop: '14px' } },
+        h('b', {}, '摊主的账：'), '收 2 出一，投进去的币就算最后全被推出来，也只回一半，长线回报率天花板就是 50%；',
+        '开机摆在那儿的 72 枚是诱饵，掉的其实是你自己投的。彩金只把回报率往上抬几个点，抬不过 60%。')
+    );
+
+    root.append(
+      h('div', { class: 'game-grid' },
+        h('div', { class: 'panel', style: { padding: '12px' } }, wrap),
+        sidePanel
+      )
+    );
+
+    /* ---------------- 启动 ---------------- */
+    layout();
+    const ro = new ResizeObserver(() => { if (!dead) layout() });
+    ro.observe(wrap);
+    window.addEventListener('resize', layout);
+    render();                       // 先画一帧空台面，遮罩后面不至于全黑
+    raf = requestAnimationFrame(loop);
+
+    return () => {
+      dead = true;
+      cancelAnimationFrame(raf);
+      ro.disconnect();
+      window.removeEventListener('resize', layout);
+      cv.removeEventListener('pointerdown', onDown);
+      cv.removeEventListener('pointermove', onMove);
+      cv.removeEventListener('pointerleave', onLeave);
+      audioStop();
+    };
+  }
+
+  return {
+    id: 'coin',
+    name: '推币机',
+    emoji: '🪙',
+    tagline: '2 币投一枚，落点你自己挑；推板一路往前顶，币掉下来才回钱。',
+    tags: ['3D', '物理', '爽'],
+    version: '1.0.0',
+    mount
+  };
+})();
+Arcade.register(GAME_COIN);
 
 /* ---------------------------------------------------------------
    9. 启动
