@@ -3453,15 +3453,16 @@ const GAME_COIN = (function(){
       ),
       h('div', { class: 'grp' }, h('span', { class: 'pill' }, '最高连掉 ', hudBest, ' 枚'))
     );
-    const hint = h('div', { class: 'coin-hint' }, '点台面投币 · 3 币一枚 · 掉出一枚回 1 币 · 神器推进回收口按件兑现');
+    const hint = h('div', { class: 'coin-hint' }, '点台面投币 · 按住不放连续投 · 3 币一枚 · 掉出前沿才回 1 币');
 
     const ovTitle = h('div', { class: 'big' }, '推 币 机');
     const ovBody  = h('p', {},
       '3 币投一枚，硬币从你点的位置落下去。推板一直在往前顶，把整面币墙推出前沿——掉下来一枚回 1 币，一口气掉 5 枚以上再送 5 币。');
     const ovBody2 = h('p', {},
       '偶尔会掉下来一件神器：硬币塔 12、金条 25、钻石 50。它比硬币粗一圈，会卡住币流——推进回收口才算你的，留在台面上就不算。');
+    const ovBody3 = h('p', {}, '按住鼠标不放就一直往下扔，按得越久掉得越快；拖着鼠标可以边走边投。');
     const ovBtn = h('button', { class: 'btn-play' }, '开 机');
-    const ov = h('div', { class: 'shoot-overlay' }, h('div', { class: 'shoot-panel' }, ovTitle, ovBody, ovBody2, ovBtn));
+    const ov = h('div', { class: 'shoot-overlay' }, h('div', { class: 'shoot-panel' }, ovTitle, ovBody, ovBody2, ovBody3, ovBtn));
 
     const wrap = h('div', { class: 'shoot-wrap' }, cv, hud, hint, ov);
 
@@ -4156,6 +4157,22 @@ const GAME_COIN = (function(){
       tAll += dt;
       if (phase === 'playing'){ tPush += dt; physics(dt) }
 
+      // 按住不放：持续投币，按得越久掉得越快
+      if (holding && phase === 'playing'){
+        holdAcc += dt * 1000;
+        const gap = holdT > 1.2 ? 150 : 240;
+        while (holding && holdAcc >= gap){
+          holdAcc -= gap;
+          holdT += gap / 1000;
+          const res = dropAt(holdX, holdY, true);
+          if (res !== 'ok'){
+            const m = res === 'money';
+            endHold();
+            if (m) toast('游戏币不够了，右上角可以补币', 'warn');
+          }
+        }
+      }
+
       for (const s of sparks){ s.life -= dt * 1.5; s.x += s.vx * dt; s.y += s.vy * dt; s.vy += 620 * dt }
       sparks = sparks.filter(s => s.life > 0);
       for (const f of floats){ f.life -= dt * .82; f.y -= 30 * dt }
@@ -4189,21 +4206,20 @@ const GAME_COIN = (function(){
     function onMove(e){
       if (phase !== 'playing'){ hover = null; return }
       const r = cv.getBoundingClientRect();
-      const w = pick(e.clientX - r.left, e.clientY - r.top);
+      const sx = e.clientX - r.left, sy = e.clientY - r.top;
+      if (holding){ holdX = sx; holdY = sy; }
+      const w = pick(sx, sy);
       hover = (w.z > TD + .8 || w.z < -.5) ? null : w;
     }
-    function onLeave(){ hover = null }
+    function onLeave(){ if (!holding) hover = null }
 
-    function onDown(e){
-      e.preventDefault();
-      if (phase !== 'playing') return;
-      const r = cv.getBoundingClientRect();
-      const sx = (e.clientX - r.left), sy = (e.clientY - r.top);
+    // 投一枚：返回 'ok' / 'money' / 'area' / 'full'
+    function dropAt(sx, sy, quiet){
       const w = pick(sx, sy);
       const lim = TW / 2 - R * 1.2;
-      if (coins.length >= MAX_COINS){ toast('桌面塞满了，等推板把它们推出去', 'warn'); return }
-      if (Math.abs(w.x) > lim + .5 || w.z > TD + 1.1 || w.z < -.6){ toast('点台面上投币', 'warn'); return }
-      if (!wallet.spend(COST)){ toast('游戏币不够了，右上角可以补币', 'warn'); return }
+      if (coins.length >= MAX_COINS){ if (!quiet) toast('桌面塞满了，等推板把它们推出去', 'warn'); return 'full' }
+      if (Math.abs(w.x) > lim + .5 || w.z > TD + 1.1 || w.z < -.6){ if (!quiet) toast('点台面上投币', 'warn'); return 'area' }
+      if (!wallet.spend(COST)){ if (!quiet) toast('游戏币不够了，右上角可以补币', 'warn'); return 'money' }
 
       const { x, z } = hoverTarget(w.x, w.z);
       coins.push({ x, y: DROP_Y, z, vx: 0, vz: 0, vy: 0, air: true,
@@ -4221,7 +4237,26 @@ const GAME_COIN = (function(){
         sinceItem = 0;
         setTimeout(() => { if (!dead && phase === 'playing') spawnItem(it) }, 300);
       }
+      return 'ok';
     }
+
+    /* ---- 按住不放，就一直往下扔 ---- */
+    let holding = false, holdX = 0, holdY = 0, holdAcc = 0, holdT = 0;
+
+    function endHold(){ holding = false; holdAcc = 0; holdT = 0 }
+
+    function onDown(e){
+      e.preventDefault();
+      if (phase !== 'playing') return;
+      audioInit();
+      const r = cv.getBoundingClientRect();
+      holdX = e.clientX - r.left; holdY = e.clientY - r.top;
+      const res = dropAt(holdX, holdY, false);      // 第一枚立刻出手
+      if (res !== 'ok') return;
+      holding = true; holdAcc = 0; holdT = 0;
+      try { cv.setPointerCapture(e.pointerId) } catch (err){}
+    }
+    function onUp(){ endHold() }
 
     function spawnItem(it){
       const xMax = Math.max(.2, TW / 2 - it.r - .12);
@@ -4250,6 +4285,7 @@ const GAME_COIN = (function(){
       drops = 0; outs = 0; earned = 0; cascade = 0; cascadeT = -9;
       itemsOut = 0; sinceItem = 0;
       tPush = 0; pz = PUSH_MAX;
+      endHold();
       seed();
       syncHud();
       ov.classList.add('hide');
@@ -4260,6 +4296,11 @@ const GAME_COIN = (function(){
     cv.addEventListener('pointerdown', onDown);
     cv.addEventListener('pointermove', onMove);
     cv.addEventListener('pointerleave', onLeave);
+    cv.addEventListener('pointerup', onUp);
+    cv.addEventListener('pointercancel', onUp);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    window.addEventListener('blur', onUp);
     ovBtn.addEventListener('click', start);
 
     /* ---------------- 侧栏 ---------------- */
@@ -4269,6 +4310,7 @@ const GAME_COIN = (function(){
         '整台机器只有一个动作：推板一路往前顶，把币墙顶出前沿。你花的钱，买的是“这一枚落在哪”。'),
       h('ol', { class: 'rules', style: { margin: '0 0 14px', paddingLeft: '18px', color: '#b3a794', fontSize: '12.5px', lineHeight: '2' } },
         h('li', {}, '点台面任意位置投一枚，3 币；硬币从那个点正上方落下，砸进币堆里。'),
+        h('li', {}, '按住鼠标不放就一直往下扔，按得越久掉得越快（240ms → 150ms 一枚）；拖动就换落点。'),
         h('li', {}, '推板每 3.7 秒一个来回，前进时把整排硬币往前挤，挤过前沿就掉进回收口。'),
         h('li', {}, '掉出一枚回 1 币；一口气连掉 5 枚，再送 5 币彩金（连掉计数 0.45 秒内有效）。'),
         h('li', {}, '神器会随机跟着掉下来：硬币塔 12、金条 25、钻石 50。它比硬币粗一圈，会卡住币流，推进回收口才兑现。'),
@@ -4313,6 +4355,11 @@ const GAME_COIN = (function(){
       cv.removeEventListener('pointerdown', onDown);
       cv.removeEventListener('pointermove', onMove);
       cv.removeEventListener('pointerleave', onLeave);
+      cv.removeEventListener('pointerup', onUp);
+      cv.removeEventListener('pointercancel', onUp);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      window.removeEventListener('blur', onUp);
       audioStop();
     };
   }
