@@ -1736,7 +1736,7 @@ const GAME_BALLOON = (function(){
     let aim = { x: 0, y: 0, on: false };
     let shotsLeft = SHOTS, hits = 0;
     let recoil = 0, muzzleT = 0, cool = 0;
-    const geo = { cx: 0, cy: 0, R: 0, baseX: 0, baseY: 0, spread: 0, gunLen: 0 };
+    const geo = { cx: 0, cy: 0, R: 0, counterY: 0, baseX: 0, baseY: 0, spread: 0, gunLen: 0 };
 
     /* ---------------- DOM ---------------- */
     const cv = h('canvas', { class: 'shoot-canvas' });
@@ -1774,11 +1774,12 @@ const GAME_BALLOON = (function(){
       g.setTransform(dpr, 0, 0, dpr, 0, 0);
 
       geo.cx = W / 2;
-      geo.cy = H * 0.47;
-      geo.R  = Math.min(W * 0.435, H * 0.455);
+      geo.cy = H * 0.335;
+      geo.R  = Math.min(W * 0.30, H * 0.30);
+      geo.counterY = H * 0.655;
       geo.baseX = W / 2;
-      geo.baseY = H - 6;
-      geo.gunLen = Math.min(W, H) * 0.26;
+      geo.baseY = H - 2;
+      geo.gunLen = Math.min(W, H) * 0.24;
       geo.spread = geo.R * 0.075;
 
       balloons.forEach(b => {
@@ -1975,30 +1976,245 @@ const GAME_BALLOON = (function(){
     }
 
     /* ---------------- 绘制 ---------------- */
-    function drawBoard(g){
-      const bg = g.createRadialGradient(geo.cx, geo.cy - geo.R * .5, geo.R * .1, geo.cx, geo.cy, geo.R * 1.3);
-      bg.addColorStop(0, '#3c2c1f');
-      bg.addColorStop(1, '#100c08');
-      g.beginPath(); g.arc(geo.cx, geo.cy, geo.R * 1.2, 0, 7); g.fillStyle = bg; g.fill();
+    // 后墙：远处一盏暖灯，把靶子推到背景
+    function drawWall(g){
+      const wall = g.createLinearGradient(0, 0, 0, H);
+      wall.addColorStop(0, '#1d1610');
+      wall.addColorStop(.55, '#130e0a');
+      wall.addColorStop(1, '#090605');
+      g.fillStyle = wall; g.fillRect(0, 0, W, H);
 
-      [1.0, .78, .56, .34].forEach((k, i) => {
-        g.beginPath(); g.arc(geo.cx, geo.cy, geo.R * k, 0, 7);
-        g.fillStyle = i % 2 ? 'rgba(255,255,255,.022)' : 'rgba(255,255,255,.05)';
-        g.fill();
-        g.lineWidth = 1.2;
-        g.strokeStyle = 'rgba(245,185,66,.26)';
+      const lamp = g.createRadialGradient(geo.cx, geo.cy - geo.R * .35, geo.R * .1, geo.cx, geo.cy - geo.R * .2, geo.R * 2.1);
+      lamp.addColorStop(0, 'rgba(255,196,120,.16)');
+      lamp.addColorStop(.45, 'rgba(255,170,90,.05)');
+      lamp.addColorStop(1, 'rgba(0,0,0,0)');
+      g.fillStyle = lamp; g.fillRect(0, 0, W, H * .8);
+
+      // 两盏吊着的灯泡，给背景一点纵深
+      [[.16, .16], [.84, .13]].forEach(([kx, ky]) => {
+        const x = W * kx, y = H * ky, r = Math.max(3, H * .012);
+        g.strokeStyle = 'rgba(255,226,180,.18)';
+        g.lineWidth = 1;
+        g.beginPath(); g.moveTo(x, 0); g.lineTo(x, y - r); g.stroke();
+
+        const glow = g.createRadialGradient(x, y, r * .2, x, y, r * 9);
+        glow.addColorStop(0, 'rgba(255,214,150,.32)');
+        glow.addColorStop(.35, 'rgba(255,180,90,.10)');
+        glow.addColorStop(1, 'rgba(255,170,80,0)');
+        g.fillStyle = glow;
+        g.beginPath(); g.arc(x, y, r * 9, 0, 7); g.fill();
+
+        g.beginPath(); g.arc(x, y, r, 0, 7);
+        const b = g.createRadialGradient(x - r * .3, y - r * .3, r * .1, x, y, r);
+        b.addColorStop(0, '#fff6dd');
+        b.addColorStop(1, 'rgba(255,196,110,.75)');
+        g.fillStyle = b; g.fill();
+      });
+    }
+
+    // 靶子（后景）：木板 + 靶纸 + 气球，整体偏小、偏暗，做出距离感
+    function drawTargetBoard(g){
+      const cx = geo.cx, cy = geo.cy, R = geo.R;
+      const bw = R * 2.42, bh = R * 2.12;
+
+      // 背板投在后墙上的影子
+      g.save();
+      g.globalAlpha = .45;
+      g.fillStyle = '#000';
+      g.beginPath();
+      g.ellipse(cx + R * .06, cy + bh * .5 + R * .06, bw * .52, R * .13, 0, 0, 7);
+      g.fill();
+      g.restore();
+
+      // 吊绳
+      g.strokeStyle = 'rgba(160,140,110,.30)';
+      g.lineWidth = 1.4;
+      [-1, 1].forEach(s => {
+        g.beginPath();
+        g.moveTo(cx + s * bw * .34, Math.max(0, cy - bh / 2));
+        g.lineTo(cx + s * bw * .30, 0);
         g.stroke();
       });
-      // 环上的刻度，做出靶纸质感
-      g.strokeStyle = 'rgba(245,185,66,.12)';
+
+      // 木板背板
+      const wood = g.createLinearGradient(cx - bw / 2, cy - bh / 2, cx + bw / 2, cy + bh / 2);
+      wood.addColorStop(0, '#4a3a2a');
+      wood.addColorStop(.5, '#332619');
+      wood.addColorStop(1, '#241a10');
+      rr(g, cx - bw / 2, cy - bh / 2, bw, bh, 6);
+      g.fillStyle = wood; g.fill();
+      g.strokeStyle = 'rgba(245,185,66,.22)';
+      g.lineWidth = 1.2;
+      g.stroke();
+
+      // 靶纸
+      const bg = g.createRadialGradient(cx, cy - R * .2, R * .1, cx, cy, R * 1.35);
+      bg.addColorStop(0, '#3a2c1f');
+      bg.addColorStop(1, '#14100b');
+      g.beginPath(); g.arc(cx, cy, R * 1.14, 0, 7);
+      g.fillStyle = bg; g.fill();
+
+      [1.0, .78, .56, .34].forEach((k, i) => {
+        g.beginPath(); g.arc(cx, cy, R * k, 0, 7);
+        g.fillStyle = i % 2 ? 'rgba(255,255,255,.02)' : 'rgba(255,255,255,.045)';
+        g.fill();
+        g.lineWidth = 1.1;
+        g.strokeStyle = 'rgba(245,185,66,.24)';
+        g.stroke();
+      });
+      // 刻度
+      g.strokeStyle = 'rgba(245,185,66,.10)';
       g.lineWidth = 1;
       for (let i = 0; i < 24; i++){
         const a = i * Math.PI / 12;
         g.beginPath();
-        g.moveTo(geo.cx + Math.cos(a) * geo.R * .78, geo.cy + Math.sin(a) * geo.R * .78);
-        g.lineTo(geo.cx + Math.cos(a) * geo.R * 1.0, geo.cy + Math.sin(a) * geo.R * 1.0);
+        g.moveTo(cx + Math.cos(a) * R * .78, cy + Math.sin(a) * R * .78);
+        g.lineTo(cx + Math.cos(a) * R * 1.0, cy + Math.sin(a) * R * 1.0);
         g.stroke();
       }
+
+      // 远处的一层雾气，压低对比
+      const haze = g.createLinearGradient(0, cy - bh / 2, 0, cy + bh / 2);
+      haze.addColorStop(0, 'rgba(20,14,9,.10)');
+      haze.addColorStop(1, 'rgba(12,8,5,.34)');
+      rr(g, cx - bw / 2, cy - bh / 2, bw, bh, 6);
+      g.fillStyle = haze; g.fill();
+    }
+
+    // 前景柜台：台面 + 前板 + 铜牌，挡在靶子与枪之间
+    function drawCounter(g){
+      const cx = geo.cx, topY = geo.counterY;
+      const halfTop = Math.min(W * .40, 360);
+      const halfBot = halfTop * 1.07;
+      const edge = Math.max(14, H * .038);
+
+      // 台面投下的暗影，隔开前后景
+      const sh = g.createLinearGradient(0, topY - H * .05, 0, topY);
+      sh.addColorStop(0, 'rgba(0,0,0,0)');
+      sh.addColorStop(1, 'rgba(0,0,0,.45)');
+      g.fillStyle = sh;
+      g.fillRect(0, topY - H * .05, W, H * .05);
+
+      // 台面（上表面，带一点透视）
+      g.beginPath();
+      g.moveTo(cx - halfTop, topY);
+      g.lineTo(cx + halfTop, topY);
+      g.lineTo(cx + halfTop + edge * 1.3, topY + edge);
+      g.lineTo(cx - halfTop - edge * 1.3, topY + edge);
+      g.closePath();
+      const tg = g.createLinearGradient(0, topY, 0, topY + edge);
+      tg.addColorStop(0, '#c79a63');
+      tg.addColorStop(.45, '#a06f40');
+      tg.addColorStop(1, '#63401f');
+      g.fillStyle = tg; g.fill();
+      g.strokeStyle = 'rgba(255,226,180,.42)';
+      g.lineWidth = 1.2;
+      g.stroke();
+
+      // 台面上的木纹
+      g.strokeStyle = 'rgba(90,58,28,.22)';
+      g.lineWidth = 1;
+      for (let i = 1; i < 4; i++){
+        const y = topY + edge * i / 4;
+        g.beginPath(); g.moveTo(cx - halfTop - edge * i * .32, y); g.lineTo(cx + halfTop + edge * i * .32, y); g.stroke();
+      }
+
+      // 前板
+      g.beginPath();
+      g.moveTo(cx - halfTop - edge * 1.3, topY + edge);
+      g.lineTo(cx + halfTop + edge * 1.3, topY + edge);
+      g.lineTo(cx + halfBot, H + 2);
+      g.lineTo(cx - halfBot, H + 2);
+      g.closePath();
+      const fg = g.createLinearGradient(0, topY + edge, 0, H);
+      fg.addColorStop(0, '#6f4a29');
+      fg.addColorStop(.45, '#4b2f19');
+      fg.addColorStop(1, '#20140a');
+      g.fillStyle = fg; g.fill();
+
+      // 木条缝
+      g.strokeStyle = 'rgba(0,0,0,.26)';
+      g.lineWidth = 1;
+      for (let i = 1; i < 8; i++){
+        const k = i / 8;
+        const xTop = cx - halfTop - edge * 1.3 + (halfTop * 2 + edge * 2.6) * k;
+        const xBot = cx - halfBot + halfBot * 2 * k;
+        g.beginPath();
+        g.moveTo(xTop, topY + edge + 2);
+        g.lineTo(xBot, H);
+        g.stroke();
+      }
+
+      // 台面前沿的横铜条
+      g.fillStyle = 'rgba(200,163,90,.55)';
+      g.fillRect(cx - halfTop - edge * 1.3, topY + edge - 2, halfTop * 2 + edge * 2.6, 2);
+
+      // 前板上半段的暖光
+      const lit = g.createLinearGradient(0, topY + edge, 0, topY + edge + H * .14);
+      lit.addColorStop(0, 'rgba(255,196,130,.16)');
+      lit.addColorStop(1, 'rgba(255,196,130,0)');
+      g.fillStyle = lit;
+      g.fillRect(cx - halfTop - edge * 1.3, topY + edge, halfTop * 2 + edge * 2.6, H * .14);
+
+      // 台面上的道具：左边一小摞币、右边一个子弹盒
+      const coinX = cx - halfTop * .58, coinY = topY + edge * .55;
+      const coinR = Math.max(7, H * .016);
+      [3, 2, 1].forEach((n, i) => {
+        g.beginPath();
+        g.ellipse(coinX, coinY - i * coinR * .55, coinR, coinR * .38, 0, 0, 7);
+        g.fillStyle = i === 0 ? '#e0bd74' : '#c39a4e';
+        g.fill();
+        g.strokeStyle = 'rgba(70,46,18,.55)';
+        g.lineWidth = 1;
+        g.stroke();
+      });
+
+      const boxW = coinR * 5.2, boxH = coinR * 2.5, boxX = cx + halfTop * .56 - boxW / 2, boxY = topY - boxH * .62;
+      rr(g, boxX, boxY, boxW, boxH, 3);
+      const bxg = g.createLinearGradient(0, boxY, 0, boxY + boxH);
+      bxg.addColorStop(0, '#7d5a33'); bxg.addColorStop(1, '#3f2a14');
+      g.fillStyle = bxg; g.fill();
+      g.strokeStyle = 'rgba(255,214,150,.22)';
+      g.lineWidth = 1;
+      g.stroke();
+      g.beginPath();
+      g.ellipse(boxX + boxW * .5, boxY + 1, boxW * .30, boxH * .16, 0, 0, 7);
+      g.fillStyle = 'rgba(255,226,170,.35)';
+      g.fill();
+
+      // 铜牌：10 币 · 20 发（放在右侧，避开枪）
+      const pw = Math.min(W * .17, 128), ph = Math.min(H * .065, 34);
+      const px = cx + halfTop * .40, py = topY + edge + ph * 1.6;
+      rr(g, px - pw / 2, py, pw, ph, 5);
+      const pg = g.createLinearGradient(0, py, 0, py + ph);
+      pg.addColorStop(0, '#d8b26a');
+      pg.addColorStop(.5, '#b8894a');
+      pg.addColorStop(1, '#8a5f2c');
+      g.fillStyle = pg; g.fill();
+      g.strokeStyle = 'rgba(60,40,18,.6)';
+      g.lineWidth = 1;
+      g.stroke();
+      g.fillStyle = 'rgba(40,26,12,.9)';
+      g.font = '900 ' + Math.max(10, ph * .42) + 'px ui-sans-serif,system-ui,sans-serif';
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      g.fillText('10 币 · 20 发', px, py + ph / 2 + 1);
+      g.textAlign = 'left';
+      g.textBaseline = 'alphabetic';
+
+      // 前板上的手写招牌
+      const lx = cx - halfTop * .45, ly = topY + edge + H * .075;
+      g.save();
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      g.font = '900 ' + Math.max(13, Math.min(H * .046, 23)) + 'px ui-sans-serif,system-ui,sans-serif';
+      g.fillStyle = 'rgba(255,214,150,.20)';
+      g.fillText('打 气 球', lx + 1.5, ly + 1.5);
+      g.fillStyle = 'rgba(255,236,205,.50)';
+      g.fillText('打 气 球', lx, ly);
+      g.restore();
+      g.textAlign = 'left';
+      g.textBaseline = 'alphabetic';
     }
 
     function drawBalloon(g, b){
@@ -2192,8 +2408,17 @@ const GAME_BALLOON = (function(){
     function draw(){
       const g = cv.getContext('2d');
       g.clearRect(0, 0, W, H);
-      drawBoard(g);
+      drawWall(g);
+      drawTargetBoard(g);
       balloons.forEach(b => drawBalloon(g, b));
+      drawCounter(g);
+
+      // 四角压暗，把注意力收到柜台与靶子之间
+      const vg = g.createRadialGradient(W * .5, H * .46, Math.min(W, H) * .34, W * .5, H * .46, Math.max(W, H) * .72);
+      vg.addColorStop(0, 'rgba(0,0,0,0)');
+      vg.addColorStop(1, 'rgba(0,0,0,.42)');
+      g.fillStyle = vg; g.fillRect(0, 0, W, H);
+
       drawBullets(g);
       if (phase !== 'over'){ drawGun(g); drawCross(g) }
       drawFx(g);
