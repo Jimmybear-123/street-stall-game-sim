@@ -3403,7 +3403,7 @@ const GAME_COIN = (function(){
   const R = 0.172, TH = 0.036;    // 币半径 / 厚度（世界单位：台面宽 4.4）
   const TW = 4.4, TD = 3.4;       // 台面宽 / 深（z = 0 是前沿，z = TD 是后墙）
   const PUSH_MIN = 1.86, PUSH_MAX = 2.58, PUSH_T = 3.7;   // 推板行程与周期
-  const DROP_Y = 1.30, GRAV = 16;
+  const DROP_Y = 0.98, GRAV = 16;   // 投币高度：要压在后墙（1.06）以下，不然币会飘到机柜外面
   const START_COINS = 54, MAX_COINS = 190;
 
   /* ---- 神器：偶尔跟着硬币一起掉下来的稀有物件，推进回收口才兑现 ----
@@ -3656,7 +3656,8 @@ const GAME_COIN = (function(){
       g.beginPath(); g.arc(p.x, p.y, rad * 2.9, 0, 7); g.fill();
 
       g.beginPath(); g.ellipse(p.x + rad * .1, p.y + rad * .55, rad * 1.02, rad * .34, 0, 0, 7);
-      g.fillStyle = 'rgba(0,0,0,.34)'; g.fill();
+      g.fillStyle = 'rgba(0,0,0,.34)';
+      if (!c.air) g.fill();
 
       if (it.id === 'tower') drawTower(g, p, rad);
       else if (it.id === 'gem') drawGem(g, p, rad);
@@ -3732,7 +3733,8 @@ const GAME_COIN = (function(){
       if (rx < .7) return;
       // 影子
       g.beginPath(); g.ellipse(p.x + rx * .05, p.y + ry * 1.0, rx * .96, ry * .9, 0, 0, 7);
-      g.fillStyle = 'rgba(0,0,0,.36)'; g.fill();
+      g.fillStyle = 'rgba(0,0,0,.36)';
+      if (!(c && c.air)) g.fill();
       // 侧壁（薄）
       g.beginPath(); g.ellipse(p.x, p.y + ry * .34, rx * .99, ry, 0, 0, 7);
       g.fillStyle = '#77500f'; g.fill();
@@ -3981,7 +3983,15 @@ const GAME_COIN = (function(){
           const rr = ra + rb, rr2 = rr * rr;
           const dx = b.x - a.x, dz = b.z - a.z;
           const d2 = dx * dx + dz * dz;
-          if (d2 >= rr2 || d2 < 1e-9) continue;
+          if (d2 >= rr2) continue;
+          // 完全重合（同一落点连投两枚）时必须强行掰开，否则会一直叠着
+          if (d2 < 1e-8){
+            const ang = Math.random() * Math.PI * 2;
+            const ux = Math.cos(ang), uz = Math.sin(ang), push = rr * .52;
+            a.x -= ux * push; a.z -= uz * push;
+            b.x += ux * push; b.z += uz * push;
+            continue;
+          }
           const d = Math.sqrt(d2), nx = dx / d, nz = dz / d;
           const ov = rr - d;
           const wa = mb / (ma + mb), wb = ma / (ma + mb);   // 重的挪得少
@@ -4050,6 +4060,8 @@ const GAME_COIN = (function(){
           o.vx += dx / d * f; o.vz += dz / d * f;
         }
       }
+      // 砸进去的时候先把重叠掰开，别让新币陷进旧币里
+      for (let k = 0; k < 3; k++) pairPass();
     }
 
     function payOut(c){
@@ -4115,17 +4127,22 @@ const GAME_COIN = (function(){
         c.x += c.vx * dt; c.z += c.vz * dt;
       }
 
-      for (let it = 0; it < 3; it++) pairPass();
+      // 迭代收敛：分离和「墙 / 推板」约束交替做，不然推板压过来就会压出叠币
+      for (let it = 0; it < 6; it++){
+        pairPass();
+        for (const c of coins){
+          if (c.air) continue;
+          const rad = c.rad || R, lim2 = TW / 2 - rad;
+          if (c.x < -lim2){ c.x = -lim2; if (c.vx < 0) c.vx *= -.25 }
+          if (c.x > lim2){ c.x = lim2; if (c.vx > 0) c.vx *= -.25 }
+          if (c.z + rad > pz){ c.z = pz - rad; if (pv < 0) c.vz = Math.min(c.vz, pv) }
+        }
+      }
 
-      const lim = TW / 2 - R;
       for (let i = coins.length - 1; i >= 0; i--){
         const c = coins[i];
         if (c.air) continue;
         const rad = c.rad || R;
-        const lim2 = TW / 2 - rad;
-        if (c.x < -lim2){ c.x = -lim2; if (c.vx < 0) c.vx *= -.25 }
-        if (c.x > lim2){ c.x = lim2; if (c.vx > 0) c.vx *= -.25 }
-        if (c.z + rad > pz){ c.z = pz - rad; if (pv < 0) c.vz = Math.min(c.vz, pv) }
         if (c.z < rad * .25){
           coins.splice(i, 1);
           falls.push({ x: c.x, y: c.y, z: c.z, vx: c.vx * .45, vz: -.42, vy: .5, life: 1, land: false,
@@ -4222,12 +4239,17 @@ const GAME_COIN = (function(){
       if (!wallet.spend(COST)){ if (!quiet) toast('游戏币不够了，右上角可以补币', 'warn'); return 'money' }
 
       const { x, z } = hoverTarget(w.x, w.z);
-      coins.push({ x, y: DROP_Y, z, vx: 0, vz: 0, vy: 0, air: true,
+      // 落点抖一点：按住连投时别每一枚都砸在同一个点上（那样会叠成一枚）
+      const jx = (Math.random() - .5) * R * .62, jz = (Math.random() - .5) * R * .62;
+      const lim2 = TW / 2 - R * 1.2;
+      const px = Math.max(-lim2, Math.min(lim2, x + jx));
+      const pz2 = Math.max(.24, Math.min(pz - R - .12, z + jz));
+      coins.push({ x: px, y: DROP_Y, z: pz2, vx: 0, vz: 0, vy: 0, air: true,
                    hi: Math.random() - .5, gl: Math.random() * 20 });
       drops++;
       shake = Math.max(shake, .35);
       sound.tick();
-      addSparks(P(x, DROP_Y, z), 6, '#fff0c0', .8);
+      addSparks(P(px, DROP_Y, pz2), 6, '#fff0c0', .8);
       syncHud();
 
       // 神器出货：跟下一枚币差不多同时掉下来
@@ -4251,6 +4273,8 @@ const GAME_COIN = (function(){
       audioInit();
       const r = cv.getBoundingClientRect();
       holdX = e.clientX - r.left; holdY = e.clientY - r.top;
+      const w0 = pick(holdX, holdY);
+      hover = (w0.z > TD + .8 || w0.z < -.5) ? null : w0;   // 按住时也留着落点预览
       const res = dropAt(holdX, holdY, false);      // 第一枚立刻出手
       if (res !== 'ok') return;
       holding = true; holdAcc = 0; holdT = 0;
@@ -4264,8 +4288,8 @@ const GAME_COIN = (function(){
       const zHi = Math.max(.6, pz - it.r - .22);
       const z = .6 + Math.random() * Math.max(.05, zHi - .6);
       coins.push(makeItem(it, x, z));
-      const p = P(x, DROP_Y, z);
-      addFloat({ x: p.x, y: p.y - 20 }, it.name, it.css, 16);
+      const p = P(x, .05, z);
+      addFloat({ x: p.x, y: p.y - 8 }, it.name, it.css, 16);
       sound.reroll();
       shake = Math.max(shake, .8);
     }
