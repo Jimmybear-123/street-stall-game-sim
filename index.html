@@ -455,6 +455,10 @@ table.tbl td.pay{color:#ff8a6b; font-weight:800}
   background:radial-gradient(120% 90% at 50% 8%,#2a1e15,#140f0b 72%);
   border:1px solid rgba(255,255,255,.07); box-shadow:inset 0 0 60px rgba(0,0,0,.6)}
 .shoot-canvas{display:block; width:100%; aspect-ratio:4/3; cursor:none; touch-action:none}
+@media (max-width:620px){
+  .shoot-canvas{aspect-ratio:1/1.05}
+  .scene-switch{margin-bottom:10px}
+}
 .shoot-hud{position:absolute; left:12px; top:12px; right:12px; display:flex; gap:8px; align-items:center;
   justify-content:space-between; pointer-events:none; flex-wrap:wrap}
 .shoot-hud .grp{display:flex; gap:8px; flex-wrap:wrap}
@@ -472,6 +476,12 @@ table.tbl td.pay{color:#ff8a6b; font-weight:800}
 .shoot-panel .prize{font-weight:900}
 .shoot-panel .prize.win{color:#7ee0ae}
 .shoot-panel .prize.lose{color:#a49a8b}
+.scene-switch{display:flex; gap:8px; margin:0 0 12px}
+.scene-btn{flex:1; padding:8px 10px; border-radius:9px; border:1px solid rgba(255,255,255,.12);
+  background:rgba(255,255,255,.04); color:#b3a794; font:inherit; font-size:12.5px; font-weight:800;
+  cursor:pointer; transition:.15s}
+.scene-btn:hover{border-color:rgba(245,185,66,.45); color:#e8ddc9}
+.scene-btn.on{background:linear-gradient(#f0c96a,#d9a23a); color:#2a1c08; border-color:transparent}
 .ammo-row{display:flex; gap:4px; justify-content:center; margin:2px 0 14px}
 .ammo-row i{width:7px; height:7px; border-radius:50%; background:#ffd489; box-shadow:0 0 6px rgba(255,212,137,.6)}
 .ammo-row i.used{background:#40372c; box-shadow:none}
@@ -989,6 +999,7 @@ const DOC_HTML = `
   <li>最佳成绩存 <code>ctx.store.set('best', n)</code>，按游戏 id 自动隔离，不会和别的摊位打架。</li>
   <li>指针事件用 <code>pointermove / pointerdown</code>，画布加 <code>touch-action:none</code>，手机上才不会跟着页面滚。</li>
 </ul>
+<p>想给同一个游戏做多套场景/变体（打气球就有「环形靶」和「气球墙」两个靶场），别复制一份游戏：把差异收进一个 <code>scene</code> 变量，<code>ctx.store.set('scene', s)</code> 记住选择，布局、生成、绘制各写一个分支就够了——共用同一套子弹、命中、结算逻辑，奖励表永远只有一份。</p>
 
 <h2>目录约定</h2>
 <pre><span class="c">// 推荐的插件组织方式（单文件内，按段注释分隔）</span>
@@ -1706,7 +1717,7 @@ const GAME_WHEEL = (function(){
 Arcade.register(GAME_WHEEL);
 
 /* ================================================================
-   8. 游戏二：打气球（环形靶场）
+   8. 游戏二：打气球（环形靶 / 气球墙 双场景）
    ================================================================ */
 const GAME_BALLOON = (function(){
   const COST  = 10;      // 一局
@@ -1715,6 +1726,7 @@ const GAME_BALLOON = (function(){
   const SPREAD_K = 1.25; // 散布半径 = 气球半径 × 1.25
   const BALLOON_REF_RF = 0.098; // 取中圈半径作为"气球半径"的基准
   const BIAS = 1.6;      // 偏移向圆心收拢的力度，越大越贴准心
+  const GRID_COLS = 8, GRID_ROWS = 3; // 气球墙的列数 / 行数
   const TIERS = [[20, 100], [18, 50], [15, 20], [10, 5]];
   const PALETTE = ['#e8503c','#e8933a','#e3c245','#54a97e','#3f92cf','#9a6ac9','#e0708f'];
 
@@ -1739,7 +1751,9 @@ const GAME_BALLOON = (function(){
     let aim = { x: 0, y: 0, on: false };
     let shotsLeft = SHOTS, hits = 0;
     let recoil = 0, muzzleT = 0, cool = 0;
-    const geo = { cx: 0, cy: 0, R: 0, counterY: 0, baseX: 0, baseY: 0, spread: 0, gunLen: 0 };
+    let tAll = 0;                              // 晃动用的总时间
+    let scene = ctx.store.get('scene', 'ring'); // ring | grid
+    const geo = { cx: 0, cy: 0, R: 0, gw: 0, gh: 0, gr: 0, counterY: 0, baseX: 0, baseY: 0, spread: 0, gunLen: 0 };
 
     /* ---------------- DOM ---------------- */
     const cv = h('canvas', { class: 'shoot-canvas' });
@@ -1756,12 +1770,46 @@ const GAME_BALLOON = (function(){
       )
     );
 
-    const ovTitle = h('div', { class: 'big' }, '打 气 球');
-    const ovBody  = h('p', {},
-      '一局 10 币、20 发子弹。移动鼠标瞄准、点击开枪——子弹会被随机吹偏，还有 30% 概率力气太轻，打在气球上也只是“噗”一声。');
+    const INTRO = {
+      ring: '一局 10 币、20 发子弹。移动鼠标瞄准、点击开枪——子弹会被随机吹偏，还有 30% 概率力气太轻，打在气球上也只是“噗”一声。',
+      grid: '另一种靶场：一整面悬挂的气球墙，风一吹就晃。同样 10 币 20 发，晃动中的气球更难咬住——瞄准时记得往前打个提前量。'
+    };
+    const TITLES = { ring: '打 气 球', grid: '打 气 球 · 气球墙' };
+
+    const ovTitle = h('div', { class: 'big' }, TITLES[scene]);
+    const ovBody  = h('p', {}, INTRO[scene]);
     const ovBtn   = h('button', { class: 'btn-play' }, '开打 · 10 币');
     const ov      = h('div', { class: 'shoot-overlay' },
       h('div', { class: 'shoot-panel' }, ovTitle, ovBody, ovBtn));
+
+    const btnRing = h('button', { class: 'scene-btn' + (scene === 'ring' ? ' on' : '') }, '环形靶');
+    const btnGrid = h('button', { class: 'scene-btn' + (scene === 'grid' ? ' on' : '') }, '气球墙');
+    const sceneSwitch = h('div', { class: 'scene-switch' }, btnRing, btnGrid);
+
+    function syncScene(){
+      btnRing.classList.toggle('on', scene === 'ring');
+      btnGrid.classList.toggle('on', scene === 'grid');
+    }
+    function setScene(s){
+      if (phase === 'playing'){ toast('这一局打完再换靶场', 'warn'); return }
+      if (scene === s) return;
+      scene = s;
+      ctx.store.set('scene', s);
+      balloons = makeBalloons();
+      layout();
+      phase = 'ready';
+      ovTitle.textContent = TITLES[s];
+      ovBody.innerHTML = '';
+      ovBody.textContent = INTRO[s];
+      ovBtn.textContent = '开打 · 10 币';
+      ov.classList.remove('hide');
+      hudHits.textContent = '0';
+      hudLeft.textContent = String(SHOTS);
+      syncScene();
+      sound.click();
+    }
+    btnRing.addEventListener('click', () => setScene('ring'));
+    btnGrid.addEventListener('click', () => setScene('grid'));
 
     const wrap = h('div', { class: 'shoot-wrap' }, cv, hud, ov);
 
@@ -1783,19 +1831,73 @@ const GAME_BALLOON = (function(){
       geo.baseX = W / 2;
       geo.baseY = H - 2;
       geo.gunLen = Math.min(W, H) * 0.24;
+
+      // 气球墙的板子：夹在后墙与柜台之间，做成横长条
+      const gTop = H * 0.055;
+      const gBot = geo.counterY - H * 0.075;
+      geo.gbh = Math.max(H * 0.24, gBot - gTop);
+      geo.gbw = Math.min(W * 0.82, geo.gbh * 1.95);
+      geo.gbx = W / 2 - geo.gbw / 2;
+      geo.gby = gBot - geo.gbh;
+
+      // 半径与间距互相依赖，迭代几次收敛
+      let r = geo.gbh * 0.05;
+      for (let k = 0; k < 5; k++){
+        const mg = r * 1.35, hg = r * 1.9;
+        const cw = (geo.gbw - 2 * mg) / (GRID_COLS - 1);
+        const ch = (geo.gbh - 2 * mg - hg) / (GRID_ROWS - 1);
+        r = Math.max(6, Math.min(cw, ch) * 0.34);
+      }
+      geo.gr = r;
+      const mg = r * 1.35, hg = r * 1.9;
+      geo.gw = geo.gbw - 2 * mg;          // 气球中心横向跨度
+      geo.gh = geo.gbh - 2 * mg - hg;     // 气球中心纵向跨度
+      geo.ghang = hg;
+      geo.gcx = W / 2;
+      geo.gcy = geo.gby + mg + hg + geo.gh / 2;
+      if (scene === 'grid') geo.cy = geo.gby + geo.gbh / 2;
+
       // 散布范围以准心为圆心，半径 = 气球半径 × 1.25
-      geo.balloonRef = BALLOON_REF_RF * geo.R;
+      geo.balloonRef = scene === 'grid' ? geo.gr : BALLOON_REF_RF * geo.R;
       geo.spread = geo.balloonRef * SPREAD_K;
 
       balloons.forEach(b => {
-        b.x = geo.cx + Math.cos(b.a) * b.kf * geo.R;
-        b.y = geo.cy + Math.sin(b.a) * b.kf * geo.R;
-        b.r = b.rf * geo.R;
+        if (scene === 'grid'){
+          b.bx = geo.gcx + b.nx * geo.gw / 2;
+          b.by = geo.gcy + b.ny * geo.gh / 2;
+          b.r  = geo.gr;
+          b.swa = b.r * 0.32;
+          b.hang = geo.ghang;
+        } else {
+          b.bx = geo.cx + Math.cos(b.a) * b.kf * geo.R;
+          b.by = geo.cy + Math.sin(b.a) * b.kf * geo.R;
+          b.r  = b.rf * geo.R;
+          b.swa = 0;
+        }
+        b.x = b.bx; b.y = b.by;
       });
       if (!aim.on){ aim.x = geo.cx; aim.y = geo.cy - geo.R * 0.2; }
     }
 
     function makeBalloons(){
+      if (scene === 'grid'){
+        const out = [];
+        for (let r0 = 0; r0 < GRID_ROWS; r0++){
+          for (let c0 = 0; c0 < GRID_COLS; c0++){
+            out.push({
+              nx: -1 + 2 * c0 / (GRID_COLS - 1),
+              ny: -1 + 2 * r0 / (GRID_ROWS - 1),
+              row: r0, col: c0,
+              bx: 0, by: 0, x: 0, y: 0, r: 0, swa: 0, hang: 10,
+              ph: Math.random() * Math.PI * 2,
+              swf: 1.0 + Math.random() * 0.9,
+              alive: true, pop: 0, wob: 0,
+              color: PALETTE[(r0 * 2 + c0) % PALETTE.length]
+            });
+          }
+        }
+        return out;
+      }
       const rings = [
         { kf: 0.36, n: 6,  rf: 0.108 },
         { kf: 0.63, n: 9,  rf: 0.098 },
@@ -1808,7 +1910,7 @@ const GAME_BALLOON = (function(){
           const a = base + i * Math.PI * 2 / ring.n + (Math.random() - .5) * .07;
           out.push({
             a, kf: ring.kf, rf: ring.rf, ring: gi,
-            x: 0, y: 0, r: 0,
+            x: 0, y: 0, bx: 0, by: 0, r: 0, swa: 0,
             alive: true, pop: 0, wob: 0,
             color: PALETTE[(gi * 3 + i) % PALETTE.length]
           });
@@ -1949,6 +2051,15 @@ const GAME_BALLOON = (function(){
       cool = Math.max(0, cool - dt);
       recoil = Math.max(0, recoil - dt * 4.2);
       muzzleT = Math.max(0, muzzleT - dt);
+      tAll += dt;
+
+      // 气球墙：每个气球吊在一个钉子上，随风来回摆
+      for (const b of balloons){
+        if (!b.swa) continue;
+        const s = Math.sin(tAll * b.swf + b.ph);
+        b.x = b.bx + s * b.swa;
+        b.y = b.by + Math.abs(s) * b.swa * 0.12;
+      }
 
       for (const b of bullets){
         if (b.done) continue;
@@ -2020,6 +2131,7 @@ const GAME_BALLOON = (function(){
 
     // 靶子（后景）：木板 + 靶纸 + 气球，整体偏小、偏暗，做出距离感
     function drawTargetBoard(g){
+      if (scene === 'grid') return drawGridBoard(g);
       const cx = geo.cx, cy = geo.cy, R = geo.R;
       const bw = R * 2.42, bh = R * 2.12;
 
@@ -2084,6 +2196,70 @@ const GAME_BALLOON = (function(){
       haze.addColorStop(0, 'rgba(20,14,9,.10)');
       haze.addColorStop(1, 'rgba(12,8,5,.34)');
       rr(g, cx - bw / 2, cy - bh / 2, bw, bh, 6);
+      g.fillStyle = haze; g.fill();
+    }
+
+    // 第二场景：长方形气球墙。每个气球吊在板子上的一个钉子上
+    function drawGridBoard(g){
+      const cx = geo.gbx + geo.gbw / 2;
+      const bw = geo.gbw, bh = geo.gbh;
+      const x0 = geo.gbx, y0 = geo.gby;
+
+      // 影子
+      g.save();
+      g.globalAlpha = .5;
+      g.fillStyle = '#000';
+      g.beginPath();
+      g.ellipse(cx + bw * .05, y0 + bh + geo.gr * .5, bw * .52, bh * .06, 0, 0, 7);
+      g.fill();
+      g.restore();
+
+      // 吊绳
+      g.strokeStyle = 'rgba(160,140,110,.30)';
+      g.lineWidth = 1.4;
+      [-1, 1].forEach(s => {
+        g.beginPath();
+        g.moveTo(cx + s * bw * .34, Math.max(0, y0));
+        g.lineTo(cx + s * bw * .30, 0);
+        g.stroke();
+      });
+
+      // 木框
+      const wood = g.createLinearGradient(x0, y0, x0 + bw, y0 + bh);
+      wood.addColorStop(0, '#4c3c2b');
+      wood.addColorStop(.5, '#342718');
+      wood.addColorStop(1, '#221a10');
+      rr(g, x0, y0, bw, bh, 7);
+      g.fillStyle = wood; g.fill();
+      g.strokeStyle = 'rgba(245,185,66,.22)';
+      g.lineWidth = 1.2;
+      g.stroke();
+
+      const cy = y0 + bh / 2;
+      // 内层深色软板
+      const iw = bw * .93, ih = bh * .91;
+      rr(g, cx - iw / 2, cy - ih / 2, iw, ih, 5);
+      g.fillStyle = 'rgba(16,11,7,.62)'; g.fill();
+      g.strokeStyle = 'rgba(0,0,0,.4)'; g.stroke();
+
+      // 每个气球的吊钉
+      for (const b of balloons){
+        const nx = b.bx, ny = b.by - b.hang;
+        const r = Math.max(2.2, b.r * .12);
+        g.beginPath(); g.arc(nx, ny, r * 2.2, 0, 7);
+        g.fillStyle = 'rgba(200,163,90,.16)'; g.fill();
+        g.beginPath(); g.arc(nx, ny, r, 0, 7);
+        const ng = g.createRadialGradient(nx - r * .4, ny - r * .4, 0, nx, ny, r);
+        ng.addColorStop(0, '#f2dca8');
+        ng.addColorStop(1, '#8a6a2c');
+        g.fillStyle = ng; g.fill();
+      }
+
+      // 雾气压对比
+      const haze = g.createLinearGradient(0, y0, 0, y0 + bh);
+      haze.addColorStop(0, 'rgba(20,14,9,.08)');
+      haze.addColorStop(1, 'rgba(12,8,5,.30)');
+      rr(g, x0, y0, bw, bh, 7);
       g.fillStyle = haze; g.fill();
     }
 
@@ -2237,11 +2413,18 @@ const GAME_BALLOON = (function(){
       }
       const wob = b.wob ? Math.sin((1 - b.wob) * 28) * b.wob * 2.2 : 0;
       const x = b.x + wob, y = b.y;
+      const grid = scene === 'grid';
 
-      // 线
+      // 线：气球墙向上吊到钉子上，环形靶是下面垂一根线
       g.beginPath();
-      g.moveTo(x, y + b.r * .95);
-      g.quadraticCurveTo(x + b.r * .3, y + b.r * 1.4, x, y + b.r * 1.9);
+      if (grid){
+        const nx = b.bx, nt = b.by - b.hang;
+        g.moveTo(nx, nt);
+        g.quadraticCurveTo(nx + (x - nx) * .30, nt + (y - b.r - nt) * .60, x, y - b.r * 1.0);
+      } else {
+        g.moveTo(x, y + b.r * .95);
+        g.quadraticCurveTo(x + b.r * .3, y + b.r * 1.4, x, y + b.r * 1.9);
+      }
       g.strokeStyle = 'rgba(255,255,255,.16)';
       g.lineWidth = 1;
       g.stroke();
@@ -2263,9 +2446,16 @@ const GAME_BALLOON = (function(){
 
       // 结
       g.beginPath();
-      g.moveTo(x - b.r * .13, y + b.r * .99);
-      g.lineTo(x + b.r * .13, y + b.r * .99);
-      g.lineTo(x, y + b.r * 1.2);
+      if (grid){
+        // 气球墙：结在上方，拴着吊线
+        g.moveTo(x - b.r * .12, y - b.r * 1.0);
+        g.lineTo(x + b.r * .12, y - b.r * 1.0);
+        g.lineTo(x, y - b.r * 1.18);
+      } else {
+        g.moveTo(x - b.r * .13, y + b.r * .99);
+        g.lineTo(x + b.r * .13, y + b.r * .99);
+        g.lineTo(x, y + b.r * 1.2);
+      }
       g.closePath();
       g.fillStyle = b.color;
       g.fill();
@@ -2461,12 +2651,14 @@ const GAME_BALLOON = (function(){
     /* ---------------- 侧栏 ---------------- */
     const sidePanel = h('div', { class: 'panel' },
       h('div', { class: 'panel-title' }, '打 气 球'),
+      sceneSwitch,
       h('div', { class: 'hint', style: { textAlign: 'left', marginBottom: '12px' } },
-        '环形靶场，鼠标移到哪儿，枪就指到哪儿。10 币一局 20 发。'),
+        '鼠标移到哪儿，枪就指到哪儿。10 币一局 20 发。两个靶场随时切换，奖罚规则一样。'),
       h('ol', { class: 'rules', style: { margin: '0 0 14px', paddingLeft: '18px', color: '#b3a794', fontSize: '12.5px', lineHeight: '2' } },
         h('li', {}, '点击开枪，子弹按一条直线飞出去，轨迹看得见。'),
         h('li', {}, '每一发都会被随机吹偏，落点永远在那圈虚线里——虚线半径是气球半径的 1.25 倍，越靠圆心越密。'),
         h('li', {}, '还有 30% 概率出手太轻：撞上气球也只是晃两下，不破。'),
+        h('li', {}, '「气球墙」里的气球各自吊在一个钉子上，风一吹就晃，记着打提前量。'),
         h('li', {}, '20 发打完自动结算，按命中数发奖。')
       ),
       h('div', { class: 'panel-title', style: { margin: '4px 0 6px' } }, '奖 励 表'),
@@ -2514,9 +2706,9 @@ const GAME_BALLOON = (function(){
     id: 'balloon',
     name: '打气球',
     emoji: '🎈',
-    tagline: '环形靶场，鼠标控枪。子弹会被随机吹偏，还有 30% 概率手太软——打不破。',
+    tagline: '环形靶 + 气球墙两种靶场，鼠标控枪。子弹会被随机吹偏，还有 30% 概率手太软——打不破。',
     tags: ['射击', '手速', '概率'],
-    version: '1.0.0',
+    version: '1.1.0',
     mount
   };
 })();
