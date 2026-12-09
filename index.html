@@ -1012,6 +1012,7 @@ const DOC_HTML = `
   <li>拖拽/甩投类（飞镖）：<code>pointerdown</code> 记起点，<code>pointermove</code> 存采样点（只留最近 140ms），<code>pointerup</code> 用"末速度"结算方向和射程。射程别直接用像素位移，而是把速度归一化成距离（<code>射程 = 最远距离 × (v / (画布高×2.6))^1.4</code>）；参考速度按画布高度归一化，写死像素数在手机上就失灵。</li>
 </ul>
 <p>想要立体感又不愿意引入 three.js（推币机就是这么做的）：自己写一个 <code>P(x,y,z)</code> 针孔投影——相机位置 + 注视点算出前向 <code>f</code>、右向 <code>r</code>、上向 <code>u</code>，<code>cz = v·f</code>，屏幕坐标 <code>=(cx·focal/cz, −cy·focal/cz)</code>，<code>focal ≈ 画布高×1.36</code>。物理照样在 <code>x–z</code> 平面上算二维圆盘碰撞，只在画的时候投影——比真 3D 简单一个数量级，手感却够用。注意：越靠近镜头 <code>cz</code> 越小、<code>focal/cz</code> 放大越凶，靠近镜头的前景（托盘、落币）很容易被推出画布，绘制前先 <code>cz</code> 截断或用 <code>Math.min</code> 钳住坐标。</p>
+<p>推币机里还有一条通用做法：给实体加可选的 <code>rad</code> / <code>mass</code> 字段，碰撞时按质量反比分配位置修正和冲量——硬币（mass 1）和神器（mass 6）就能共用同一套圆盘碰撞，重的自然挪得少、挡得住币流。加新道具只要往 <code>ITEMS</code> 数组里塞一条 <code>{id, name, pay, r, w, mass, rgb, css}</code>，出货、落地、兑现三条链路都不用动。</p>
 <p>想给同一个游戏做多套场景/变体（打气球就有「环形靶」和「气球墙」两个靶场），别复制一份游戏：把差异收进一个 <code>scene</code> 变量，<code>ctx.store.set('scene', s)</code> 记住选择，布局、生成、绘制各写一个分支就够了——共用同一套子弹、命中、结算逻辑，奖励表永远只有一份。</p>
 
 <h2>目录约定</h2>
@@ -3396,14 +3397,23 @@ Arcade.register(GAME_DART);
    8.6 游戏四：推币机（自己算透视的 3D，不依赖 three.js）
    ================================================================ */
 const GAME_COIN = (function(){
-  const COST = 2;                 // 投一枚
+  const COST = 3;                 // 投一枚
   const PAY  = 1;                 // 掉出一枚回 1 币
   const BONUS_N = 5, BONUS = 5;   // 一口气掉 5 枚以上，再送 5 币彩金
   const R = 0.172, TH = 0.036;    // 币半径 / 厚度（世界单位：台面宽 4.4）
   const TW = 4.4, TD = 3.4;       // 台面宽 / 深（z = 0 是前沿，z = TD 是后墙）
-  const PUSH_MIN = 1.86, PUSH_MAX = 2.58, PUSH_T = 3.4;   // 推板行程与周期
+  const PUSH_MIN = 1.86, PUSH_MAX = 2.58, PUSH_T = 3.7;   // 推板行程与周期
   const DROP_Y = 1.30, GRAV = 16;
-  const START_COINS = 72, MAX_COINS = 190;
+  const START_COINS = 54, MAX_COINS = 190;
+
+  /* ---- 神器：偶尔跟着硬币一起掉下来的稀有物件，推进回收口才兑现 ----
+     r = 半径（比硬币大一圈，会卡住币流）；w = 出货权重；pay = 兑现的币数 */
+  const ITEMS = [
+    { id: 'tower', name: '硬币塔', pay: 12, r: R * 1.60, w: 52, mass: 6, rgb: '255,198,96',  css: '#ffd489' },
+    { id: 'bar',   name: '金条',   pay: 25, r: R * 1.55, w: 30, mass: 7, rgb: '255,226,132', css: '#ffe9a8' },
+    { id: 'gem',   name: '钻石',   pay: 50, r: R * 1.50, w: 18, mass: 5, rgb: '124,216,255', css: '#a8e8ff' }
+  ];
+  const SPAWN_P = .04, SPAWN_GAP = 26;    // 每投一枚的出货概率 / 出货保底
   const EYE = { x: 0, y: 3.2, z: -3.2 }, LOOK = { x: 0, y: 0.1, z: 1.55 };
 
   /* -------- 小工具：向量 -------- */
@@ -3421,7 +3431,8 @@ const GAME_COIN = (function(){
     let coins = [], falls = [], sparks = [], floats = [];
     let pz = PUSH_MAX, pv = 0, tPush = 0, tAll = 0;
     let shake = 0, flash = 0;
-    let drops = 0, outs = 0, earned = 0, cascade = 0, cascadeT = -9;
+    let drops = 0, outs = 0, earned = 0, cascade = 0, cascadeT = -9, sinceItem = 0;
+    let itemsOut = 0;
     let bestRun = ctx.store.get('bestRun', 0);
     let cam = { f: { x: 0, y: 0, z: 1 }, r: { x: 1, y: 0, z: 0 }, u: { x: 0, y: 1, z: 0 } };
     const audio = { ac: null, gain: null, osc: null, buf: null };
@@ -3432,21 +3443,25 @@ const GAME_COIN = (function(){
     const hudOuts  = h('b', {}, '0');
     const hudNet   = h('b', {}, '0');
     const hudBest  = h('b', {}, String(bestRun));
+    const hudItems = h('b', {}, '0');
     const hud = h('div', { class: 'shoot-hud' },
       h('div', { class: 'grp' },
         h('span', { class: 'pill' }, '投 ', hudDrops, ' 枚'),
         h('span', { class: 'pill' }, '掉出 ', hudOuts, ' 枚'),
+        h('span', { class: 'pill' }, '神器 ', hudItems),
         h('span', { class: 'pill' }, '收支 ', hudNet)
       ),
       h('div', { class: 'grp' }, h('span', { class: 'pill' }, '最高连掉 ', hudBest, ' 枚'))
     );
-    const hint = h('div', { class: 'coin-hint' }, '点台面投币 · 2 币一枚 · 掉出一枚回 1 币');
+    const hint = h('div', { class: 'coin-hint' }, '点台面投币 · 3 币一枚 · 掉出一枚回 1 币 · 神器推进回收口按件兑现');
 
     const ovTitle = h('div', { class: 'big' }, '推 币 机');
     const ovBody  = h('p', {},
-      '2 币投一枚，硬币从你点的位置落下去。推板一直在往前顶，把整面币墙推出前沿——掉下来一枚回 1 币，一口气掉 5 枚以上再送 5 币。');
+      '3 币投一枚，硬币从你点的位置落下去。推板一直在往前顶，把整面币墙推出前沿——掉下来一枚回 1 币，一口气掉 5 枚以上再送 5 币。');
+    const ovBody2 = h('p', {},
+      '偶尔会掉下来一件神器：硬币塔 12、金条 25、钻石 50。它比硬币粗一圈，会卡住币流——推进回收口才算你的，留在台面上就不算。');
     const ovBtn = h('button', { class: 'btn-play' }, '开 机');
-    const ov = h('div', { class: 'shoot-overlay' }, h('div', { class: 'shoot-panel' }, ovTitle, ovBody, ovBtn));
+    const ov = h('div', { class: 'shoot-overlay' }, h('div', { class: 'shoot-panel' }, ovTitle, ovBody, ovBody2, ovBtn));
 
     const wrap = h('div', { class: 'shoot-wrap' }, cv, hud, hint, ov);
 
@@ -3621,7 +3636,94 @@ const GAME_COIN = (function(){
         list.push({ c, p });
       }
       list.sort((A, B) => B.p.z - A.p.z);
-      for (const it of list) drawCoin(g, it.p, it.c);
+      for (const it of list){
+        if (it.c.item) drawItem(g, it.p, it.c);
+        else drawCoin(g, it.p, it.c);
+      }
+    }
+
+    /* ---- 神器：三枚叠起来的硬币塔 / 金条 / 钻石 ---- */
+    function drawItem(g, p, c){
+      const it = c.item, rad = focal * (c.rad || R) / p.z;
+      if (rad < 1.2) return;
+      const pulse = .5 + .5 * Math.sin(tAll * 2.7 + (c.gl || 0));
+      const rg = g.createRadialGradient(p.x, p.y, rad * .2, p.x, p.y, rad * 2.9);
+      rg.addColorStop(0, 'rgba(' + it.rgb + ',' + (.26 + .16 * pulse) + ')');
+      rg.addColorStop(.42, 'rgba(' + it.rgb + ',' + (.09 + .06 * pulse) + ')');
+      rg.addColorStop(1, 'rgba(' + it.rgb + ',0)');
+      g.fillStyle = rg;
+      g.beginPath(); g.arc(p.x, p.y, rad * 2.9, 0, 7); g.fill();
+
+      g.beginPath(); g.ellipse(p.x + rad * .1, p.y + rad * .55, rad * 1.02, rad * .34, 0, 0, 7);
+      g.fillStyle = 'rgba(0,0,0,.34)'; g.fill();
+
+      if (it.id === 'tower') drawTower(g, p, rad);
+      else if (it.id === 'gem') drawGem(g, p, rad);
+      else drawBar(g, p, rad);
+
+      // 高光闪一下
+      if (pulse > .93){
+        g.globalAlpha = (pulse - .93) / .07 * .8;
+        g.beginPath(); g.arc(p.x - rad * .3, p.y - rad * .38, Math.max(1, rad * .1), 0, 7);
+        g.fillStyle = '#fffef5'; g.fill();
+        g.globalAlpha = 1;
+      }
+    }
+
+    function drawTower(g, p, rad){
+      const rx = rad * .74, ry = rx * .335;
+      const unit = ry * 1.16;
+      for (let i = 2; i >= 0; i--){
+        const cy = p.y - i * unit;
+        g.beginPath(); g.ellipse(p.x, cy + ry * .32, rx * .99, ry, 0, 0, 7);
+        g.fillStyle = '#7a5210'; g.fill();
+        const gr = g.createRadialGradient(p.x - rx * .32, cy - ry * .5, rx * .05, p.x, cy, rx * 1.05);
+        gr.addColorStop(0, '#fffbe4');
+        gr.addColorStop(.42, '#f2c665');
+        gr.addColorStop(1, '#a06c17');
+        g.beginPath(); g.ellipse(p.x, cy, rx, ry, 0, 0, 7);
+        g.fillStyle = gr; g.fill();
+        g.beginPath(); g.ellipse(p.x, cy, rx * .56, ry * .56, 0, 0, 7);
+        g.strokeStyle = 'rgba(120,76,14,.3)'; g.lineWidth = Math.max(.4, rx * .06); g.stroke();
+        g.beginPath(); g.ellipse(p.x, cy, rx * .95, ry * .95, 0, 0, 7);
+        g.strokeStyle = 'rgba(255,248,215,.7)'; g.lineWidth = Math.max(.4, rx * .07); g.stroke();
+      }
+    }
+
+    function drawGem(g, p, rad){
+      const w = rad * .92, h = rad * 1.02;
+      const path = [[p.x, p.y - h], [p.x + w, p.y - h * .12], [p.x, p.y + h * .62], [p.x - w, p.y - h * .12]];
+      const gr = g.createLinearGradient(p.x - w, p.y - h, p.x + w, p.y + h);
+      gr.addColorStop(0, '#eafcff');
+      gr.addColorStop(.38, '#9fe4ff');
+      gr.addColorStop(.72, '#3fb2e0');
+      gr.addColorStop(1, '#1d6f9c');
+      poly(g, path.map(q => ({ x: q[0], y: q[1] })), gr, 'rgba(220,250,255,.9)', Math.max(.6, rad * .06));
+      // 切面
+      g.strokeStyle = 'rgba(255,255,255,.55)'; g.lineWidth = Math.max(.4, rad * .045);
+      [[p.x - w * .55, p.y - h * .22], [p.x + w * .55, p.y - h * .22]].forEach(q => {
+        g.beginPath(); g.moveTo(p.x, p.y - h); g.lineTo(q[0], q[1]); g.lineTo(p.x, p.y + h * .62); g.stroke();
+      });
+      g.beginPath(); g.moveTo(p.x, p.y - h); g.lineTo(p.x - w * .5, p.y + h * .06); g.stroke();
+    }
+
+    function drawBar(g, p, rad){
+      const w = rad * 1.02, h = rad * .66;
+      const body = [[p.x - w, p.y + h * .30], [p.x - w * .68, p.y - h * .46],
+                    [p.x + w * .68, p.y - h * .46], [p.x + w, p.y + h * .30]];
+      const gr = g.createLinearGradient(p.x, p.y - h, p.x, p.y + h);
+      gr.addColorStop(0, '#ffdf85');
+      gr.addColorStop(.35, '#e2a92e');
+      gr.addColorStop(.72, '#a8700f');
+      gr.addColorStop(1, '#6d470a');
+      poly(g, body.map(q => ({ x: q[0], y: q[1] })), gr, 'rgba(255,232,160,.9)', Math.max(.8, rad * .07));
+      // 顶面
+      poly(g, [{ x: p.x - w * .78, y: p.y - h * .34 }, { x: p.x - w * .5, y: p.y - h * .78 },
+               { x: p.x + w * .5, y: p.y - h * .78 }, { x: p.x + w * .78, y: p.y - h * .34 }],
+           'rgba(255,246,196,.42)');
+      // 一道亮棱
+      g.beginPath(); g.moveTo(p.x - w * .55, p.y + h * .12); g.lineTo(p.x + w * .55, p.y + h * .12);
+      g.strokeStyle = 'rgba(255,250,210,.7)'; g.lineWidth = Math.max(.5, rad * .06); g.stroke();
     }
 
     function drawCoin(g, p, c){
@@ -3665,7 +3767,8 @@ const GAME_COIN = (function(){
         const p = P(f.x, f.y + TH * .5, f.z);
         if (p.z < .2) continue;
         g.globalAlpha = Math.max(0, Math.min(1, f.life));
-        drawCoin(g, p, null);
+        if (f.item) drawItem(g, p, { item: f.item, rad: f.item.r, gl: 0 });
+        else drawCoin(g, p, null);
         g.globalAlpha = 1;
       }
     }
@@ -3866,28 +3969,43 @@ const GAME_COIN = (function(){
 
     /* ---------------- 物理 ---------------- */
     function pairPass(){
-      const rr = R * 2, rr2 = rr * rr;
       for (let i = 0; i < coins.length; i++){
         const a = coins[i];
         if (a.air) continue;
+        const ra = a.rad || R, ma = a.mass || 1;
         for (let j = i + 1; j < coins.length; j++){
           const b = coins[j];
           if (b.air) continue;
+          const rb = b.rad || R, mb = b.mass || 1;
+          const rr = ra + rb, rr2 = rr * rr;
           const dx = b.x - a.x, dz = b.z - a.z;
           const d2 = dx * dx + dz * dz;
           if (d2 >= rr2 || d2 < 1e-9) continue;
           const d = Math.sqrt(d2), nx = dx / d, nz = dz / d;
-          const ov = (rr - d) * .5;
-          a.x -= nx * ov; a.z -= nz * ov;
-          b.x += nx * ov; b.z += nz * ov;
+          const ov = rr - d;
+          const wa = mb / (ma + mb), wb = ma / (ma + mb);   // 重的挪得少
+          a.x -= nx * ov * wa; a.z -= nz * ov * wa;
+          b.x += nx * ov * wb; b.z += nz * ov * wb;
           const rel = (a.vx - b.vx) * nx + (a.vz - b.vz) * nz;
           if (rel > 0){
             const imp = rel * .55;
-            a.vx -= nx * imp; a.vz -= nz * imp;
-            b.vx += nx * imp; b.vz += nz * imp;
+            a.vx -= nx * imp * 2 * wa; a.vz -= nz * imp * 2 * wa;
+            b.vx += nx * imp * 2 * wb; b.vz += nz * imp * 2 * wb;
           }
         }
       }
+    }
+
+    // 神器出货：随机一种，落到台面靠后的位置
+    function pickItem(){
+      let t = Math.random() * ITEMS.reduce((s, x) => s + x.w, 0);
+      for (const it of ITEMS){ t -= it.w; if (t <= 0) return it }
+      return ITEMS[0];
+    }
+
+    function makeItem(it, x, z){
+      return { x, z, y: DROP_Y, vx: 0, vz: 0, vy: 0, air: true,
+               rad: it.r, mass: it.mass, item: it, gl: Math.random() * 20 };
     }
 
     function seed(){
@@ -3906,26 +4024,51 @@ const GAME_COIN = (function(){
         });
         if (coins[coins.length - 1].x > lim) coins[coins.length - 1].x = lim;
       }
+      // 开局桌面先摆一件神器当诱饵，让人一眼看见"这机器里有钱"
+      const it0 = pickItem();
+      coins.push(makeItem(it0, (Math.random() - .5) * 1.1, PUSH_MAX - R - .5));
+      coins[coins.length - 1].y = TH * .5;
+      coins[coins.length - 1].air = false;
       for (let k = 0; k < 140; k++) pairPass();
     }
 
     function land(c){
       const p = P(c.x, c.y, c.z);
-      addSparks(p, 7, '#ffe6a8', 1);
-      clink(.10, .95 + Math.random() * .1);
-      shake = Math.max(shake, .55);
+      const big = !!c.item;
+      addSparks(p, big ? 26 : 7, big ? c.item.css : '#ffe6a8', big ? 1.7 : 1);
+      clink(big ? .22 : .10, big ? .62 : .95 + Math.random() * .1);
+      shake = Math.max(shake, big ? 2.2 : .55);
+      if (big) addFloat({ x: p.x, y: p.y - 14 }, c.item.name + ' 落台', c.item.css, 17);
       // 落地带一点冲击，把邻居撞散（推币机的手感就在这）
       for (const o of coins){
         if (o === c || o.air) continue;
         const dx = o.x - c.x, dz = o.z - c.z, d = Math.hypot(dx, dz);
-        if (d < R * 3.4 && d > 1e-4){
-          const f = (1 - d / (R * 3.4)) * 1.9;
+        const reach = big ? (c.rad || R) * 4.2 : R * 3.4;
+        if (d < reach && d > 1e-4){
+          const f = (1 - d / reach) * (big ? 3.4 : 1.9);
           o.vx += dx / d * f; o.vz += dz / d * f;
         }
       }
     }
 
-    function payOut(){
+    function payOut(c){
+      if (c && c.item){
+        const it = c.item, pay = it.pay;
+        earned += pay; itemsOut++;
+        flash = Math.max(flash, .9);
+        shake = Math.max(shake, 3.4);
+        addFloat({ x: W / 2, y: H * .46 }, it.name + ' +' + pay, it.css, 26);
+        addFloat({ x: W / 2, y: H * .46 + 30 }, '推出来了', 'rgba(255,236,196,.85)', 13);
+        for (let i = 0; i < 44; i++){
+          setTimeout(() => {
+            if (dead) return;
+            addSparks(P((Math.random() - .5) * 1.4, -.1, -.12), 2, it.css, 1.9);
+          }, i * 14);
+        }
+        sound.big(); sound.win();
+        syncHud();
+        return;
+      }
       outs++; earned += PAY;
       if (tAll - cascadeT > .45) cascade = 0;
       cascadeT = tAll;
@@ -3977,13 +4120,16 @@ const GAME_COIN = (function(){
       for (let i = coins.length - 1; i >= 0; i--){
         const c = coins[i];
         if (c.air) continue;
-        if (c.x < -lim){ c.x = -lim; if (c.vx < 0) c.vx *= -.25 }
-        if (c.x > lim){ c.x = lim; if (c.vx > 0) c.vx *= -.25 }
-        if (c.z + R > pz){ c.z = pz - R; if (pv < 0) c.vz = Math.min(c.vz, pv) }
-        if (c.z < R * .25){
+        const rad = c.rad || R;
+        const lim2 = TW / 2 - rad;
+        if (c.x < -lim2){ c.x = -lim2; if (c.vx < 0) c.vx *= -.25 }
+        if (c.x > lim2){ c.x = lim2; if (c.vx > 0) c.vx *= -.25 }
+        if (c.z + rad > pz){ c.z = pz - rad; if (pv < 0) c.vz = Math.min(c.vz, pv) }
+        if (c.z < rad * .25){
           coins.splice(i, 1);
-          falls.push({ x: c.x, y: c.y, z: c.z, vx: c.vx * .45, vz: -.42, vy: .5, life: 1, land: false });
-          payOut();
+          falls.push({ x: c.x, y: c.y, z: c.z, vx: c.vx * .45, vz: -.42, vy: .5, life: 1, land: false,
+                       item: c.item || null });
+          payOut(c);
         }
       }
 
@@ -4067,12 +4213,33 @@ const GAME_COIN = (function(){
       sound.tick();
       addSparks(P(x, DROP_Y, z), 6, '#fff0c0', .8);
       syncHud();
+
+      // 神器出货：跟下一枚币差不多同时掉下来
+      sinceItem++;
+      if (sinceItem >= SPAWN_GAP || Math.random() < SPAWN_P){
+        const it = pickItem();
+        sinceItem = 0;
+        setTimeout(() => { if (!dead && phase === 'playing') spawnItem(it) }, 300);
+      }
+    }
+
+    function spawnItem(it){
+      const xMax = Math.max(.2, TW / 2 - it.r - .12);
+      const x = (Math.random() - .5) * 2 * xMax;
+      const zHi = Math.max(.6, pz - it.r - .22);
+      const z = .6 + Math.random() * Math.max(.05, zHi - .6);
+      coins.push(makeItem(it, x, z));
+      const p = P(x, DROP_Y, z);
+      addFloat({ x: p.x, y: p.y - 20 }, it.name, it.css, 16);
+      sound.reroll();
+      shake = Math.max(shake, .8);
     }
 
     function syncHud(){
       hudDrops.textContent = String(drops);
       hudOuts.textContent = String(outs);
       const net = earned - drops * COST;
+      hudItems.textContent = String(itemsOut);
       hudNet.textContent = (net > 0 ? '+' : '') + net;
       hudNet.style.color = net > 0 ? '#7ee0ae' : net < 0 ? '#e88' : '';
     }
@@ -4081,6 +4248,7 @@ const GAME_COIN = (function(){
       audioInit(); motorStart();
       phase = 'playing';
       drops = 0; outs = 0; earned = 0; cascade = 0; cascadeT = -9;
+      itemsOut = 0; sinceItem = 0;
       tPush = 0; pz = PUSH_MAX;
       seed();
       syncHud();
@@ -4100,24 +4268,26 @@ const GAME_COIN = (function(){
       h('div', { class: 'hint', style: { textAlign: 'left', marginBottom: '12px' } },
         '整台机器只有一个动作：推板一路往前顶，把币墙顶出前沿。你花的钱，买的是“这一枚落在哪”。'),
       h('ol', { class: 'rules', style: { margin: '0 0 14px', paddingLeft: '18px', color: '#b3a794', fontSize: '12.5px', lineHeight: '2' } },
-        h('li', {}, '点台面任意位置投一枚，2 币；硬币从那个点正上方落下，砸进币堆里。'),
-        h('li', {}, '推板每 3.4 秒一个来回，前进时把整排硬币往前挤，挤过前沿就掉进回收口。'),
+        h('li', {}, '点台面任意位置投一枚，3 币；硬币从那个点正上方落下，砸进币堆里。'),
+        h('li', {}, '推板每 3.7 秒一个来回，前进时把整排硬币往前挤，挤过前沿就掉进回收口。'),
         h('li', {}, '掉出一枚回 1 币；一口气连掉 5 枚，再送 5 币彩金（连掉计数 0.45 秒内有效）。'),
-        h('li', {}, '投在币堆空处能把周围的币挤开，投在满处就是白搭——落点是唯一的技术点。'),
-        h('li', {}, '桌面会越推越空，空了就得继续投。想收手，随时离开这个摊位。')
+        h('li', {}, '神器会随机跟着掉下来：硬币塔 12、金条 25、钻石 50。它比硬币粗一圈，会卡住币流，推进回收口才兑现。'),
+        h('li', {}, '投在币堆空处能把周围的币挤开，投在满处就是白搭；神器卡在中后段时，往它下面投币才推得动它。')
       ),
       h('div', { class: 'panel-title', style: { margin: '4px 0 6px' } }, '赔 率'),
       h('table', { class: 'tbl' },
         h('thead', {}, h('tr', {}, h('th', {}, '情形'), h('th', {}, '收支'))),
         h('tbody', {},
-          h('tr', {}, h('td', {}, '投 1 枚'), h('td', { class: 'lo' }, '-2 币')),
+          h('tr', {}, h('td', {}, '投 1 枚'), h('td', { class: 'lo' }, '-3 币')),
           h('tr', {}, h('td', {}, '掉出 1 枚'), h('td', { class: 'hi' }, '+1 币')),
-          h('tr', {}, h('td', {}, '连掉 5 枚'), h('td', { class: 'hi' }, '+5 币彩金'))
+          h('tr', {}, h('td', {}, '连掉 5 枚'), h('td', { class: 'hi' }, '+5 币彩金')),
+          h('tr', {}, h('td', {}, '硬币塔 / 金条 / 钻石'), h('td', { class: 'hi' }, '+12 / +25 / +50'))
         )
       ),
       h('div', { class: 'note', style: { marginTop: '14px' } },
-        h('b', {}, '摊主的账：'), '收 2 出一，投进去的币就算最后全被推出来，也只回一半，长线回报率天花板就是 50%；',
-        '开机摆在那儿的 72 枚是诱饵，掉的其实是你自己投的。彩金只把回报率往上抬几个点，抬不过 60%。')
+        h('b', {}, '摊主的账：'), '收 3 出一，投进去的币就算最后全被推出来，也只回三分之一，长线回报率天花板 33%；',
+        '开机摆在那儿的 54 枚是诱饵，掉的其实是你自己投的。神器是最贵的那件诱饵——它常卡在人推不到的中后段，',
+        '一直挂在你眼前，逼着你继续投。')
     );
 
     root.append(
@@ -4151,8 +4321,8 @@ const GAME_COIN = (function(){
     id: 'coin',
     name: '推币机',
     emoji: '🪙',
-    tagline: '2 币投一枚，落点你自己挑；推板一路往前顶，币掉下来才回钱。',
-    tags: ['3D', '物理', '爽'],
+    tagline: '3 币投一枚，落点你自己挑；推板一路往前顶，掉出前沿才回钱，偶尔掉一件神器。',
+    tags: ['3D', '物理', '神器', '爽'],
     version: '1.0.0',
     mount
   };
