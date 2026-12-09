@@ -1771,7 +1771,7 @@ const GAME_BALLOON = (function(){
     );
 
     const INTRO = {
-      ring: '一局 10 币、20 发子弹。移动鼠标瞄准、点击开枪——子弹会被随机吹偏，还有 30% 概率力气太轻，打在气球上也只是“噗”一声。',
+      ring: '一局 10 币、20 发子弹。移动鼠标瞄准、点击开枪——准心会一直轻轻抖，子弹还会被随机吹偏，另外约三成的子弹力气不够，飞到半路就脱力往下掉。',
       grid: '另一种靶场：一整面悬挂的气球墙，风一吹就晃。同样 10 币 20 发，晃动中的气球更难咬住——瞄准时记得往前打个提前量。'
     };
     const TITLES = { ring: '打 气 球', grid: '打 气 球 · 气球墙' };
@@ -1920,8 +1920,18 @@ const GAME_BALLOON = (function(){
     }
 
     /* ---------------- 动画数据 ---------------- */
+    // 准心的随机抖动：两个不同频率的正弦叠加，像真人端着枪在喘
+    const shake = { x: 0, y: 0 };
+    function aimPoint(){
+      return {
+        x: Math.max(4, Math.min(W - 4, aim.x + shake.x)),
+        y: Math.max(4, Math.min(H - 4, aim.y + shake.y))
+      };
+    }
+
     function gunTip(){
-      const ang = Math.atan2(aim.y - geo.baseY, aim.x - geo.baseX);
+      const p = aimPoint();
+      const ang = Math.atan2(p.y - geo.baseY, p.x - geo.baseX);
       const L = geo.gunLen * (1 - recoil * 0.14);
       return { x: geo.baseX + Math.cos(ang) * L, y: geo.baseY + Math.sin(ang) * L, ang, L };
     }
@@ -1960,12 +1970,13 @@ const GAME_BALLOON = (function(){
       sound.click();
 
       const tip = gunTip();
+      const p = aimPoint();                 // 打的是准心实际指的位置（含手抖）
       const dud = Math.random() < DUD;
       const offAng = Math.random() * Math.PI * 2;
       // 落点永远不出虚线圆：半径 = 气球半径 × 1.25，越靠圆心越密
       const offMag = Math.pow(Math.random(), BIAS) * geo.spread;
-      let tx = aim.x + Math.cos(offAng) * offMag;
-      let ty = aim.y + Math.sin(offAng) * offMag;
+      let tx = p.x + Math.cos(offAng) * offMag;
+      let ty = p.y + Math.sin(offAng) * offMag;
 
       // 力气不够：子弹飞到半路就软掉
       if (dud){
@@ -1992,7 +2003,13 @@ const GAME_BALLOON = (function(){
           b2.wob = 1;
           floats.push({ x: b2.x, y: b2.y - b2.r - 4, txt: '力气太小', life: 1, color: '#9d8f7c', size: 12 });
         } else {
-          floats.push({ x: b.x, y: b.y, txt: '飘了', life: .8, color: '#7d7264', size: 11 });
+          // 子弹掉在这儿，扬起一点灰
+          for (let i = 0; i < 7; i++){
+            const a = Math.random() * Math.PI * 2, sp = 20 + Math.random() * 60;
+            sparks.push({ x: b.x, y: b.y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 30,
+                          life: .6, color: '#8d8272' });
+          }
+          floats.push({ x: b.x, y: b.y - 6, txt: '力气太小', life: 1, color: '#9d8f7c', size: 12 });
         }
         return;
       }
@@ -2061,11 +2078,26 @@ const GAME_BALLOON = (function(){
         b.y = b.by + Math.abs(s) * b.swa * 0.12;
       }
 
+      // 准心手抖：两个不可通约的频率叠加，看着像活人的呼吸
+      const shA = (geo.balloonRef || 20) * 0.45;
+      shake.x = (Math.sin(tAll * 6.9) * 0.62 + Math.sin(tAll * 12.7 + 1.7) * 0.38) * shA;
+      shake.y = (Math.sin(tAll * 8.3 + 2.1) * 0.62 + Math.sin(tAll * 15.3 + 0.6) * 0.38) * shA * 0.85;
+
       for (const b of bullets){
         if (b.done) continue;
-        const step = b.speed * dt;
         b.trail.push({ x: b.x, y: b.y });
         if (b.trail.length > 12) b.trail.shift();
+
+        if (b.fall){
+          // 脱力的子弹：打不到那么高，半路就开始往下掉
+          b.vy += 1500 * dt;
+          b.x += b.vx * dt;
+          b.y += b.vy * dt;
+          if (b.y > geo.counterY + 6 || b.y > H * 0.92) resolve(b);
+          continue;
+        }
+
+        const step = b.speed * dt;
         b.x += b.dx / b.dist * step;
         b.y += b.dy / b.dist * step;
         b.travel += step;
@@ -2074,7 +2106,16 @@ const GAME_BALLOON = (function(){
           const hit = findBalloon(b.x, b.y);
           if (hit){ popBalloon(hit); b.done = true; continue }
         }
-        if (b.travel >= b.dist){ b.x = b.tx; b.y = b.ty; resolve(b) }
+        if (b.travel >= b.dist){
+          b.x = b.tx; b.y = b.ty;
+          if (b.dud){
+            b.fall = true;
+            b.vx = (Math.random() - .5) * 70;
+            b.vy = 90 + Math.random() * 90;
+          } else {
+            resolve(b);
+          }
+        }
       }
       bullets = bullets.filter(b => !b.done);
 
@@ -2539,7 +2580,7 @@ const GAME_BALLOON = (function(){
     }
 
     function drawCross(g){
-      const { x, y } = aim;
+      const { x, y } = aimPoint();
       // 散布圈：告诉你子弹会偏到哪儿
       g.beginPath();
       g.arc(x, y, geo.spread, 0, 7);
@@ -2656,8 +2697,9 @@ const GAME_BALLOON = (function(){
         '鼠标移到哪儿，枪就指到哪儿。10 币一局 20 发。两个靶场随时切换，奖罚规则一样。'),
       h('ol', { class: 'rules', style: { margin: '0 0 14px', paddingLeft: '18px', color: '#b3a794', fontSize: '12.5px', lineHeight: '2' } },
         h('li', {}, '点击开枪，子弹按一条直线飞出去，轨迹看得见。'),
-        h('li', {}, '每一发都会被随机吹偏，落点永远在那圈虚线里——虚线半径是气球半径的 1.25 倍，越靠圆心越密。'),
-        h('li', {}, '还有 30% 概率出手太轻：撞上气球也只是晃两下，不破。'),
+        h('li', {}, '准心一直在轻轻抖（端枪的手不稳），子弹打的是准心发抖后停下的那个点。'),
+        h('li', {}, '每一发还会被随机吹偏，落点永远在那圈虚线里——虚线半径是气球半径的 1.25 倍，越靠圆心越密。'),
+        h('li', {}, '约 30% 概率出手太轻：子弹飞到半路就脱力往下掉，砸在柜台上，够不到靶。'),
         h('li', {}, '「气球墙」里的气球各自吊在一个钉子上，风一吹就晃，记着打提前量。'),
         h('li', {}, '20 发打完自动结算，按命中数发奖。')
       ),
