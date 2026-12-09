@@ -105,6 +105,15 @@ button{font-family:inherit}
   font-size:15px; display:grid; place-items:center;
 }
 .icon-btn.off{opacity:.42}
+/* 英文文案比中文长，牌面格子和品牌副标题单独收一下 */
+html[lang=en] .cell .pz{font-size:calc(var(--cw,54px) * .168); letter-spacing:-.01em}
+html[lang=en] .cell .pz .ln{transform:none}
+html[lang=en] .brand-text small{display:none}
+.doc-lang-note{margin:0 0 26px; padding:14px 18px; border-radius:12px; border:1px solid rgba(255,196,92,.34);
+  background:linear-gradient(180deg, rgba(255,196,92,.14), rgba(255,196,92,.04)); color:#f5e3c4;
+  font-size:14px; line-height:1.85}
+.doc-lang-note b{color:#ffd489}
+.icon-btn.lang-btn{width:auto; min-width:40px; padding:0 9px; font-size:12px; font-weight:800; letter-spacing:.08em; color:#ffd489}
 
 /* ============================================================
    2. 布局容器
@@ -582,6 +591,7 @@ table.tbl td.pay{color:#ff8a6b; font-weight:800}
     <span class="val" id="walletVal">0</span>
     <button class="topup" id="topupBtn">补币 +200</button>
   </div>
+  <button class="icon-btn lang-btn" id="langBtn" title="中 / EN">EN</button>
   <button class="icon-btn" id="soundBtn" title="音效开关">🔊</button>
 </header>
 
@@ -610,6 +620,455 @@ table.tbl td.pay{color:#ff8a6b; font-weight:800}
      8. 游戏二：幸运大转盘
      9. 启动
    ================================================================ */
+
+/* ================================================================
+   0.5 中英双语（i18n）
+   ----------------------------------------------------------------
+   做法：字典按「中文原文」索引，渲染完把 DOM 里的文本节点整段替换，
+   所以游戏里那些用 h('div', {}, '中文') 拼出来的文案不用改一行。
+   带变量的句子走 RULES 里的正则。
+   ================================================================ */
+function LX(zh, en){ return I18N.isEn() ? en : zh }
+const I18N = (function(){
+  const KEY = 'arcade.lang';
+  let lang = 'zh';
+  try { lang = localStorage.getItem(KEY) === 'en' ? 'en' : 'zh' } catch(e){}
+
+  const DICT = {
+    /* ---- 外壳 ---- */
+    '地摊游戏机': 'STREET ARCADE',
+    '大厅': 'Hall',
+    '开发接口': 'Dev API',
+    '游戏币': 'CREDITS',
+    '补币 +200': '+200',
+    '娱乐向复刻 · 游戏币仅为页面内虚拟积分，不涉及真实货币、真实奖品与任何兑付': 'Recreation for entertainment · credits are virtual in-page points. No real money, no real prizes, no cash-out of any kind.',
+    '摊位规则与牌面参考自用户提供的实拍图': 'Stall rules and prize boards are modelled on the photos supplied by the user.',
+    '音效开关': 'Toggle sound',
+    '已补 200 游戏币': 'Added 200 credits',
+    '找不到这个游戏：': 'Game not found: ',
+    '游戏加载失败：': 'Failed to load game: ',
+    '← 回大厅': '← Back to hall',
+    '← 大厅': '← Hall',
+
+    /* ---- 大厅 ---- */
+    '地摊小游戏模拟': 'Street Stall Arcade',
+    '副标题：你的钱是怎么被悄悄骗走的。把地摊上的把戏搬进浏览器，一局一局拆给你看——每个游戏都是独立插件，共用一套游戏币、音效与结算；': 'How your money quietly disappears. Every street-corner con, rebuilt in the browser and taken apart round by round — each game is a standalone plugin on a shared wallet, sound and payout engine;',
+    '一行注册即可上新摊位。': 'one register() call and a new stall is open.',
+    '在营摊位': 'ON THE LOT',
+    '招牌': 'sign board',
+    '开摊 →': 'Open →',
+    '空摊位': 'Empty stall',
+    '套圈、扎气球、猜瓜子、弹珠台……按 /docs 里的接口写一个 mount，就能挂上这里。': 'Ring toss, darts, the shell game, pinball… write a mount() against the API in /docs and it lands right here.',
+    '待开发': 'Coming soon',
+    '看接口 →': 'See the API →',
+    '押大小': 'Big or Small',
+    '三颗骰子，押大押小，一赔一': 'Three dice, bet big or small, even money',
+    '骰子': 'dice',
+    '快节奏': 'fast',
+    '保底/出千': 'rigging',
+    '游戏币不够了': 'Not enough credits',
+    '掷出': 'Rolled',
+    '，你赢了': ' — you win',
+    '，庄家收走': ' — the house takes it',
+
+    /* ---- 五骰跑道 ---- */
+    '中华': 'Chunghwa',
+    '南京': 'Nanjing',
+    '芙蓉王': 'Furong',
+    '再来一次': 'Roll again',
+    '交给摊主一包': 'Pay the stall a pack',
+    '待确认': 'TBC',
+    '谢谢参与': 'No prize',
+    '谢谢': 'No',
+    '参与': 'prize',
+    '再来': 'Roll',
+    '一次': 'again',
+    '一条': 'carton',
+    '一包': '1 pack',
+    '两包': '2 packs',
+    '三包': '3 packs',
+    '交中华一包': 'PAY 1 Chunghwa',
+    '交中华': 'PAY Chunghwa',
+    '交南京': 'PAY Nanjing',
+    '交芙蓉王': 'PAY Furong',
+    '顺时针': 'Clockwise',
+    '逆时针': 'Counter-clockwise',
+    '反时针': 'Counter-clockwise',
+    '包': 'packs',
+    '交': 'PAY',
+    '五颗骰子一起丢 · 点数和多少，就从编号多少的格子起，往选定方向数这么多格 · 先定方向，后打骰子': 'Roll five dice · take the sum, start on the tile with that number, count that many tiles in your direction · direction first, dice second',
+    '点数和': 'SUM',
+    '顺': 'CW',
+    '反': 'CCW',
+    '沿 14→15→12… 方向': '14→15→12… order',
+    '沿 14→13→16… 方向': '14→13→16… order',
+    '时针': 'wise',
+    '投骰 · 10 币': 'Roll · 10',
+    '选好方向，投骰开局': 'Pick a direction, then roll',
+    '开 局': 'ROLL',
+    '每局 10 币 · 中奖按“': '10 credits a round · prizes priced at “',
+    '南京20 / 芙蓉王25 / 中华45': 'Nanjing 20 / Furongwang 25 / Chunghwa 45',
+    '元每包”计价 · 落到': ' per pack · landing on ',
+    '退还本金 · 落到': ' refunds your stake · landing on ',
+    '格倒赔一包': ' you owe the stall a pack',
+    '🕵️ 摊主视角 · 概率与返奖率': '🕵️ Stall-keeper view · odds & payback',
+    '摊 位 规 矩': 'HOUSE RULES',
+    '先定方向（顺 / 反），方向定了不能改，然后投五颗骰子。': 'Pick a direction (CW / CCW). Once picked it is locked. Then roll all five dice.',
+    '把五颗骰子的点数相加，得到和值 S。': 'Add the five dice to get the sum S.',
+    '找到编号为 S 的那一格，作为起点。': 'Find the tile numbered S — that is your starting tile.',
+    '从这一格起，沿选定方向数 S 格（起点算第 1 格），停在哪格就按那格的奖品兑付。': 'From there count S tiles in your direction (the start counts as 1). Wherever you stop is what you get paid.',
+    '落在标「交」的格（27 号·交中华一包）不算中奖——反倒要给摊主一包，按 45 元结算。': 'Landing on a PAY tile (No.27 — hand the stall one pack of Chunghwa) is not a win. You owe the stall a pack, settled at ¥45.',
+    '掷几次数几次，数到哪是哪，一次一清。': 'Whatever the dice say, that is where you count to. One round, one settlement.',
+    '元/包': '¥/pack',
+    '退本金': 'refund',
+    '倒赔 45 元': 'owe ¥45',
+    '数 字 奖 烟 · 五 骰 跑 道': 'NUMBER BOARD · FIVE DICE',
+    '10 币 / 次': '10 / roll',
+    '当前方向：顺时针（顺着 14→15→12… 的排布往前走）': 'Direction: clockwise (following the 14→15→12… layout)',
+    '当前方向：逆时针（反着 14→13→16… 的方向往回数）': 'Direction: counter-clockwise (counting back along 14→13→16…)',
+    '先选方向，再投骰子': 'Pick a direction first, then roll',
+    '游戏币不够了，点右上角补币': 'Out of credits — top up at the top right',
+    '骰子飞行中…': 'Dice in the air…',
+    '按顺时针数格…': 'Counting clockwise…',
+    '按逆时针数格…': 'Counting counter-clockwise…',
+    '这格在原图里被挡住了，暂不派奖': 'This tile was hidden in the photo — no prize for now',
+    '这格是谢谢参与': 'Nothing on this tile',
+    '再来一次 · 退还本金': 'Roll again · stake refunded',
+    '再来一次，10 币已退回': 'Roll again — 10 credits refunded',
+    '点数': 'SUM',
+    '· 落在': ' · landed on ',
+    '第': 'No.',
+    '格': '',
+    '净赚 +': 'Net +',
+    '净亏 −': 'Net −',
+    '持平': 'Even',
+    '币': 'cr',
+    '战 绩': 'HISTORY',
+    '还没有开过局': 'No rounds yet',
+    '方向': 'DIR',
+    '落格': 'TILE',
+    '奖品': 'PRIZE',
+    '盈亏': 'P/L',
+    '顺 · 摊主每局净赚': 'CW · house nets',
+    '反 · 摊主每局净赚': 'CCW · house nets',
+    '元': '¥',
+    '玩家期望返还': 'player EV',
+    '· 投入': '· stake',
+    '击中“一条类”大奖': 'Hit a “carton” jackpot',
+    '顺 / 反，整条的概率': 'CW / CCW, chance of a carton',
+    '踩中反赔格（交中华）': 'Hit the PAY tile (hand over Chunghwa)',
+    '顺 / 反，落在 27 号格': 'CW / CCW, landing on tile 27',
+    '最热落点': 'Hottest tile',
+    '格 ·': 'tile ·',
+    '两个方向平均': 'averaged over both directions',
+    '按标价': 'Retail price',
+    '按进货成本 ×0.28': 'Wholesale ×0.28',
+    '和值': 'Sum',
+    '概率': 'Odds',
+    '顺 → 落点/奖品': 'CW → tile/prize',
+    '反 → 落点/奖品': 'CCW → tile/prize',
+    '顺返还': 'CW payback',
+    '应用并重算': 'Apply & recompute',
+    '恢复原图顺序': 'Restore photo order',
+    '这套牌面，摊主是稳赚的。': 'On this board the stall cannot lose.',
+    '真正的派奖全落在 11、13、17、19、25、29 这类“一包”小格上，最大也就中华三包。': 'Every real payout lands on a single-pack tile like 11, 13, 17, 19, 25 or 29 — the biggest is three packs of Chunghwa.',
+    '利润几乎全来自 27 号格「交中华一包」': 'Almost all the profit comes from tile 27, “hand over one pack of Chunghwa”',
+    '跑道顺序（顺时针）': 'Board order (clockwise)',
+    '从左上角 14 号格起、顺时针依次排。图上被衣服挡住那一段我可能读错，按实物改一下再点应用，落点分布和赔率会整体重算。': 'Starting at tile 14 top-left, clockwise. I may have misread the section covered by a jacket in the photo — fix it against the real board and hit apply; landing odds and payback are recalculated.',
+    '五骰数字跑道': 'Five-Dice Number Board',
+    '五颗骰子、一条 26 格的环形跑道。点数和是几就从几号格起，往顺/逆方向数那么多格，落哪格兑哪格。': 'Five dice and a 26-tile ring. The sum tells you the starting tile and how many tiles to count, clockwise or counter-clockwise. Whatever you land on is what you win.',
+    '原版复刻': 'faithful copy',
+
+    /* ---- 转盘 ---- */
+    '5 币': '5 cr',
+    '10 币': '10 cr',
+    '20 币': '20 cr',
+    '50 币': '50 cr',
+    '转一下 · 10 币': 'Spin · 10',
+    '每局 10 币，指针指向哪格就兑哪格': '10 credits a spin. Whatever the pointer lands on, you get.',
+    '10 币已退回': '10 credits refunded',
+    '中': 'Won',
+    '净亏 -': 'Net -',
+    '转 盘': 'SPIN',
+    '这个摊位是纯粹用来演示插件接口的：它只调用了': 'This stall exists purely to demo the plugin API: it only calls',
+    '，没有任何一行代码碰到内核。': ', and not one line touches the core.',
+    '幸运大转盘': 'Lucky Wheel',
+    '十二个扇区，转到哪格兑哪格。也是「怎么给合集加游戏」的最小正经样例。': 'Twelve sectors, whatever it stops on is yours. Also the smallest honest example of how to add a game to the arcade.',
+    '转盘': 'wheel',
+    '接口示例': 'API demo',
+
+    /* ---- 打气球 ---- */
+    '气球半径': 'balloon radius',
+    '剩': 'left',
+    '发': 'shots',
+    '命中': 'hits',
+    '最佳': 'best',
+    '一局 10 币、20 发子弹。移动鼠标瞄准、点击开枪——准心会一直轻轻抖，子弹还会被随机吹偏，另外约三成的子弹力气不够，飞到半路就脱力往下掉。': '10 credits, 20 shots. Move to aim, click to fire — the crosshair never stops trembling, every bullet gets blown off course, and about 30% of them are simply too weak and drop out of the air halfway.',
+    '另一种靶场：一整面悬挂的气球墙，风一吹就晃。同样 10 币 20 发，晃动中的气球更难咬住——瞄准时记得往前打个提前量。': 'Another range: a whole wall of hanging balloons that sway in the wind. Same 10 credits, 20 shots — but swaying targets are much harder to hold. Lead your aim.',
+    '打 气 球': 'BALLOONS',
+    '打 气 球 · 气球墙': 'BALLOONS · WALL',
+    '开打 · 10 币': 'Shoot · 10',
+    '环形靶': 'Ring range',
+    '气球墙': 'Balloon wall',
+    '这一局打完再换靶场': 'Finish this round to switch ranges',
+    '力气太小': 'too weak',
+    '收 工 · 大奖': 'DONE · JACKPOT',
+    '收 工': 'DONE',
+    '没够 10 个，这局白打': 'Under 10 hits — this round pays nothing',
+    '20 中 100 · 18 中 50 · 15 中 20 · 10 中 5。': '20 hits 100 · 18 hits 50 · 15 hits 20 · 10 hits 5.',
+    '刚好持平。': 'Dead even.',
+    '再来一局 · 10 币': 'Play again · 10',
+    '游戏币不够了，右上角可以补币': 'Out of credits — top up at the top right',
+    '10 币 · 20 发': '10 cr · 20 shots',
+    '鼠标移到哪儿，枪就指到哪儿。10 币一局 20 发。两个靶场随时切换，奖罚规则一样。': 'The gun follows your mouse. 10 credits, 20 shots. Two ranges, same payout table.',
+    '点击开枪，子弹按一条直线飞出去，轨迹看得见。': 'Click to fire — the bullet flies in a straight line and you can watch it go.',
+    '准心一直在轻轻抖（端枪的手不稳），子弹打的是准心发抖后停下的那个点。': 'The crosshair trembles the whole time (nobody holds a gun still). The bullet goes exactly where the trembling crosshair happens to be.',
+    '每一发还会被随机吹偏，落点永远在那圈虚线里——虚线半径是气球半径的 1.25 倍，越靠圆心越密。': 'Every shot is blown off course but always stays inside the dashed circle — radius 1.25× a balloon, denser toward the middle.',
+    '约 30% 概率出手太轻：子弹飞到半路就脱力往下掉，砸在柜台上，够不到靶。': 'About 30% of shots are too weak: the bullet gives up mid-flight and drops onto the counter instead of reaching the target.',
+    '「气球墙」里的气球各自吊在一个钉子上，风一吹就晃，记着打提前量。': 'On the balloon wall each balloon hangs from its own pin and sways in the wind — remember to lead.',
+    '20 发打完自动结算，按命中数发奖。': 'After 20 shots it settles automatically, paying by hit count.',
+    '奖 励 表': 'PAYOUT',
+    '奖励': 'Prize',
+    '净收': 'Net',
+    '个': '',
+    '不足 10 个': 'under 10',
+    '0 币': '0 cr',
+    '摊主的账：': 'The stall\'s maths: ',
+    '打气球': 'Balloon Shooting',
+    '环形靶 + 气球墙两种靶场，鼠标控枪。子弹会被随机吹偏，还有 30% 概率手太软——打不破。': 'Ring range plus balloon wall, mouse-aimed. Bullets drift, and 30% of them are too weak to break anything.',
+    '射击': 'shooting',
+    '手速': 'swing speed',
+
+    /* ---- 飞镖 ---- */
+    '支': '',
+    '飞 镖 扎 气 球': 'DART BALLOONS',
+    '一局 10 币、8 支飞镖。鼠标按住别松，往回一拉再快速甩出去——飞镖顺着你甩的方向飞，远近只看松手那一刻的手速：挥得越快，飞得越远。': '10 credits, 8 darts. Hold the mouse down, pull back, then flick and release — the dart follows your swing, and how far it goes depends only on how fast your hand is moving at release: flick faster, fly further.',
+    '靶面上沿最远那一角': 'far corner of the board',
+    '松手那一刻的手速': 'hand speed at release',
+    '现在往前 140ms': 'last 140ms',
+    '手速不够，飞镖直接掉在脚边——要真的「甩」出去，松手那一刻还在跑': 'Not enough speed — the dart lands at your feet. You have to actually flick it: still moving when you let go.',
+    '偏了': 'off',
+    '飞了': 'long',
+    '没够着': 'short',
+    '收 工 · 中了大奖': 'DONE · JACKPOT',
+    '一个档都没够，这局白打': 'No tier reached — this round pays nothing',
+    '8 中 28 · 6 中 10 · 4 中 3 · 2 中 1。': '8 hits 28 · 6 hits 10 · 4 hits 3 · 2 hits 1.',
+    '射程': 'range',
+    '松手初速': 'release speed',
+    '手': 'hand',
+    '10 币 · 8 支': '10 cr · 8 darts',
+    '按住 → 甩出去 → 松手': 'hold → flick → release',
+    '10 币一局、8 支飞镖。气球只有 10 个，但个个都很大——摊主把难度压在“甩”这一下上。': '10 credits, 8 darts. Only ten balloons, but every one of them is big — the stall put all the difficulty into the flick.',
+    '按住鼠标别松，往回一拉，再快速划出去松手——甩的方向就是飞镖的方向。': 'Hold the mouse, pull back, then swipe fast and release — the swing direction is the dart direction.',
+    '远近只看“松手那一刻的手速”：射程 = 手到靶面最远角的距离 × (末速度 ÷ 画布高×2.6)^1.4。挥得越快飞得越远，拖得再长但松手时已经停住，镖就掉在脚边。': 'Distance depends only on hand speed at release: range = distance from hand to the far corner × (release speed ÷ canvas height×2.6)^1.4. Flick faster to go further; drag as long as you like, but if you have stopped when you let go the dart just drops.',
+    '手速只取最后 140ms 的位移，所以别“甩完停一下再松手”；射程不到 90 算没甩出去。': 'Speed is measured over the last 140ms only, so never “flick, pause, release”. Under 90 px of range counts as no throw at all.',
+    '拖拽时那条虚线就是预判落点，旁边实时显示“射程”和“松手初速”——照着它调角度和手速。': 'While dragging, the dashed line is the predicted landing point and the panel shows live range and release speed — use it to tune angle and flick.',
+    '每镖还有 0.7° 的角度误差和 3% 的射程误差，看着准也可能擦边。': 'Every dart also carries a 0.7° angle error and 3% range error: even a good aim can just clip the edge.',
+    '8 支投完自动结算，按命中数发奖。': 'After 8 darts it settles automatically, paying by hit count.',
+    '不足 2 个': 'under 2',
+    '飞镖扎气球': 'Dart Balloons',
+    '按住鼠标往回拉，甩出去松手——方向由起止点决定，远近只看松手那一刻的手速。': 'Hold, pull back, flick and release — direction comes from the drag, distance only from release speed.',
+    '技巧': 'flick',
+
+    /* ---- 推币机 ---- */
+    '硬币塔': 'Coin tower',
+    '金条': 'Gold bar',
+    '钻石': 'Diamond',
+    '投': 'In',
+    '枚': 'coins',
+    '掉出': 'Out',
+    '神器': 'Items',
+    '收支': 'Net',
+    '最高连掉': 'Best streak',
+    '点台面投币 · 按住不放连续投 · 3 币一枚 · 掉出前沿才回 1 币': 'Click the table to drop · hold to keep dropping · 3 credits a coin · only coins over the edge pay',
+    '推 币 机': 'COIN PUSHER',
+    '3 币投一枚，硬币从你点的位置落下去。推板一直在往前顶，把整面币墙推出前沿——掉下来一枚回 1 币，一口气掉 5 枚以上再送 5 币。': '3 credits a coin, and it drops wherever you click. The pusher never stops, shoving the whole wall of coins off the front edge — every coin over the edge pays 1 credit back, and 5 in a row pays 5 more.',
+    '偶尔会掉下来一件神器：硬币塔 12、金条 25、钻石 50。它比硬币粗一圈，会卡住币流——推进回收口才算你的，留在台面上就不算。': 'Every so often something better drops in: coin tower 12, gold bar 25, diamond 50. It is fatter than a coin and jams the flow — only what you push into the tray is yours, whatever stays on the table stays behind.',
+    '按住鼠标不放就一直往下扔，按得越久掉得越快；拖着鼠标可以边走边投。': 'Hold the mouse down to keep dropping; the longer you hold, the faster they fall. Drag to move the drop point.',
+    '开 机': 'START',
+    '待落': 'next drop',
+    '这机器里有钱': 'there is money in this machine',
+    '落台': 'on the table',
+    '推出来了': 'pushed out',
+    '连掉': 'streak',
+    '桌面塞满了，等推板把它们推出去': 'The table is packed — let the pusher clear it',
+    '点台面上投币': 'Click on the table to drop a coin',
+    '整台机器只有一个动作：推板一路往前顶，把币墙顶出前沿。你花的钱，买的是“这一枚落在哪”。': 'The machine does exactly one thing: the pusher moves forward and shoves the coin wall off the edge. What you pay for is where each coin lands.',
+    '点台面任意位置投一枚，3 币；硬币从那个点正上方落下，砸进币堆里。': 'Click anywhere on the table to drop one coin for 3 credits; it falls straight down and smashes into the pile.',
+    '按住鼠标不放就一直往下扔，按得越久掉得越快（240ms → 150ms 一枚）；拖动就换落点。': 'Hold the mouse to keep dropping — the longer you hold the faster it goes (240ms → 150ms per coin); drag to change the drop point.',
+    '推板每 3.7 秒一个来回，前进时把整排硬币往前挤，挤过前沿就掉进回收口。': 'The pusher runs a 3.7s cycle; on the forward stroke it squeezes the whole row ahead and anything past the edge falls into the tray.',
+    '掉出一枚回 1 币；一口气连掉 5 枚，再送 5 币彩金（连掉计数 0.45 秒内有效）。': 'Each coin over the edge pays 1 credit; five in a row within 0.45s pays another 5.',
+    '神器会随机跟着掉下来：硬币塔 12、金条 25、钻石 50。它比硬币粗一圈，会卡住币流，推进回收口才兑现。': 'Items drop in at random: coin tower 12, gold bar 25, diamond 50. Fatter than coins and they jam the flow — only pay out once pushed into the tray.',
+    '投在币堆空处能把周围的币挤开，投在满处就是白搭；神器卡在中后段时，往它下面投币才推得动它。': 'Dropping into a gap shoves neighbours aside; dropping onto packed coins is wasted. If an item is stuck mid-table, feed coins in below it to move it.',
+    '赔 率': 'PAYOUT',
+    '情形': 'Case',
+    '投 1 枚': 'Drop 1 coin',
+    '-3 币': '-3 cr',
+    '掉出 1 枚': '1 coin out',
+    '+1 币': '+1 cr',
+    '连掉 5 枚': '5 out in a row',
+    '+5 币彩金': '+5 bonus',
+    '硬币塔 / 金条 / 钻石': 'Tower / bar / diamond',
+    '收 3 出一，投进去的币就算最后全被推出来，也只回三分之一，长线回报率天花板 33%；': 'Pay 3, get 1 back: even if every coin you drop eventually rolls out, you only recover a third. The long-run ceiling is 33%.',
+    '开机摆在那儿的 54 枚是诱饵，掉的其实是你自己投的。神器是最贵的那件诱饵——它常卡在人推不到的中后段，': 'The 54 coins on the table at start are bait — what falls out is mostly your own money. The items are the most expensive bait of all: they tend to jam in the middle where nothing reaches them,',
+    '一直挂在你眼前，逼着你继续投。': 'sitting in plain sight until you feed the machine again.',
+    '推币机': 'Coin Pusher',
+    '3 币投一枚，落点你自己挑；推板一路往前顶，掉出前沿才回钱，偶尔掉一件神器。': '3 credits a coin, drop point up to you; the pusher keeps pushing, only coins over the edge pay, and now and then an item drops in.',
+    '物理': 'physics',
+    '爽': 'juicy',
+    '每发命中率记作 p，一局期望返还 = 100·P(20 中) + 50·P(≥18) + 20·P(≥15) + 5·P(≥10)，再减 10 币成本。p = 0.5 时净亏 6.7 币，p = 0.65 时净亏 1.2 币，': 'Call the per-shot hit rate p. Expected return a round = 100·P(20 hits) + 50·P(≥18) + 20·P(≥15) + 5·P(≥10), minus the 10-credit cost. At p = 0.5 you lose 6.7 credits a round, at p = 0.65 you lose 1.2,',
+    'p ≈ 0.665 才打平': 'you need p ≈ 0.665 just to break even',
+    '。而 30% 手软把 p 的天花板压在 0.7 —— 就算每一发没手软的都打中，一局也只净赚 2.3 币；0.7²⁰ ≈ 0.08%，20 发全中那一档基本是挂给人看的。': '. And that 30% weak-arm rule caps p at 0.7 — even if every shot that is not weak connects, a round nets you only 2.3 credits. 0.7²⁰ ≈ 0.08%: the perfect 20 is decoration.',
+    '每镖命中率记作 p，一局期望返还 = 28·P(8 中) + 10·P(6~7 中) + 3·P(4~5 中) + 1·P(2~3 中)，再减 10 币成本。p = 0.7 时净亏 2.2 币，p = 0.75 时净亏 0.5 币，': 'Call the per-dart hit rate p. Expected return a round = 28·P(8 hits) + 10·P(6~7) + 3·P(4~5) + 1·P(2~3), minus the 10-credit cost. At p = 0.7 you lose 2.2 credits a round, at p = 0.75 you lose 0.5,',
+    'p ≈ 0.762 才打平': 'you need p ≈ 0.762 just to break even',
+    '。气球做大是为了让你觉得“这不难”，但档位之间的落差（8 中 28、7 中只有 10）刚好把这口气吃掉。': '. The fat balloons are there to make it feel easy — but the cliff between tiers (28 for 8 hits, only 10 for 7) eats exactly that confidence.'
+  };
+
+  /* 带数字/变量的句子：正则替换（顺序有意义） */
+  const RULES = [
+    [/^找不到这个游戏：(.+)$/, 'Game not found: $1'],
+    [/^\+(\d+) 币$/, '+$1 cr'],
+    [/^-(\d+) 币$/, '−$1 cr'],
+    [/^(\d+) 币$/, '$1 cr'],
+    [/^(\d+) 个$/, '$1'],
+    [/^(\d+) 元\/包$/, '$1 ¥/pack'],
+    [/^第 (\d+) 格 · (\d+) 号$/, 'Tile $1 · #$2'],
+    [/^第 (\d+) 号格：(.+)$/, 'Tile #$1: $2'],
+    [/^第 (\d+) 格 · 奖品待确认$/, 'Tile $1 · prize TBC'],
+    [/^（(\d+) 币）$/, '($1 cr)'],
+    [/^（投入 (\d+)）$/, '(stake $1)'],
+    [/^(\S+) · 倒赔 (\d+) 币$/, '$1 · owe $2 cr'],
+    [/^落在「(.+)」格，倒赔 (\d+) 币$/, 'Landed on “$1”, owe $2 cr'],
+    [/^中 (\S+) · 价值 (\d+) 币$/, 'Won $1 · worth $2 cr'],
+    [/^中了 (\S+)（\+(\d+) 币）$/, 'Won $1 (+$2 cr)'],
+    [/^净赚 \+(\d+) 币。$/, 'Net +$1 credits.'],
+    [/^净亏 (\d+) 币。$/, 'Net −$1 credits.'],
+    [/^(\d+) 发子弹，打中 (\d+) 个$/, '$1 shots, $2 hits'],
+    [/^奖励 (\d+) 币$/, 'Prize $1 credits'],
+    [/^打中 (\d+) 个，\+(\d+) 币$/, '$1 hits, +$2 credits'],
+    [/^打中 (\d+) 个，没够奖$/, '$1 hits — no prize'],
+    [/^(\d+) 支飞镖，扎中 (\d+) 个$/, '$1 darts, $2 hits'],
+    [/^扎中 (\d+) 个，\+(\d+) 币$/, '$2 hits, +$3 credits'],
+    [/^扎中 (\d+) 个，没够奖$/, '$2 hits — no prize'],
+    [/^要填 (\d+) 个格号，5~30 每个用且只用一次。$/, 'Enter $1 tile numbers — each of 5~30 exactly once.'],
+    [/^26 格里有 (\d+) 格永远落不到，四张“一条”大奖（14 中华一条、10 南京一条、22 芙蓉王一条、26 南京一条）全在其中，纯粹是挂着的诱饵。$/, '$1 of the 26 tiles can never be reached, and all four “carton” jackpots (14, 10, 22, 26) sit in that set. They are decoration.'],
+    [/^顺向：玩家每局期望拿回 ([\d.]+) 币，摊主净赚 ([\d.]+) 元；反向：玩家 ([\d.]+) 币，摊主净赚 ([\d.]+) 元。$/, 'CW: the player expects $1 credits back, the stall nets ¥$2 a round. CCW: player $3 credits, stall nets ¥$4.'],
+    [/^：顺向 ([\d.]+%)、反向 ([\d.]+%) 的局会踩中它——输掉本金，再倒贴一包烟。$/, ': $1 (CW) and $2 (CCW) of rounds land on it — you lose the stake and owe a pack on top.'],
+    [/^(\d+) 枚 · 彩金 \+(\d+)$/, '$1 in a row · bonus +$2'],
+    [/^连掉 (\d+) 枚 · 彩金 \+(\d+)$/, '$1 in a row · bonus +$2']
+  ];
+
+  const ATTRS = ['title', 'placeholder', 'aria-label'];
+
+  function t(s){
+    if (lang === 'zh' || typeof s !== 'string') return s;
+    const v = s.trim();
+    const hit = DICT[v];
+    if (hit !== undefined) return s.replace(v, hit);
+    for (const [re, rep] of RULES) if (re.test(v)) return v.replace(re, rep);
+    // 带 emoji / 符号前缀的标题：前半截保留，只查后面的中文
+    const pre = v.match(/^([^\u4e00-\u9fa5A-Za-z0-9]+)\s*([\s\S]+)$/);
+    if (pre){
+      const tail = DICT[pre[2].trim()];
+      if (tail !== undefined) return s.replace(v, pre[1] + ' ' + tail);
+    }
+    return s;
+  }
+
+  /* 反向表：英文 → 中文，切回中文时把静态外壳翻回去 */
+  const REV = {};
+  for (const k in DICT) if (!(DICT[k] in REV)) REV[DICT[k]] = k;
+
+  const CJK = /[\u4e00-\u9fa5]/;
+
+  /* 单条文本节点翻一次（返回是否改动） */
+  function trNode(node){
+    const raw = node.nodeValue;
+    if (!raw) return false;
+    if (lang === 'en'){
+      if (!CJK.test(raw)) return false;
+      const out = t(raw);
+      if (out === raw) return false;
+      node.__zh = raw;                       // 记住原文，切回中文时逐字复原
+      node.nodeValue = out;
+      return true;
+    }
+    // 中文模式：有原文就还原，没有才查反向表
+    if (node.__zh !== undefined){
+      node.nodeValue = node.__zh;
+      delete node.__zh;
+      return true;
+    }
+    const key = raw.trim();
+    if (!key || CJK.test(key)) return false;
+    const back = REV[key];
+    if (back === undefined) return false;
+    node.nodeValue = raw.replace(key, back);
+    return true;
+  }
+
+  function apply(root){
+    root = root || document.body;
+    if (lang === 'zh'){
+      root.querySelectorAll('[data-i18n-attr]').forEach(el => {
+        ATTRS.forEach(a => { if (el.dataset['i18n' + a]) el.setAttribute(a, el.dataset['i18n' + a]) });
+      });
+    }
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
+    const jobs = [];
+    let n;
+    while ((n = walker.nextNode())) jobs.push(n);
+    jobs.forEach(trNode);
+    if (lang === 'en'){
+      root.querySelectorAll('*').forEach(el => {
+        ATTRS.forEach(a => {
+          const v = el.getAttribute(a);
+          if (!v || !CJK.test(v)) return;
+          el.dataset['i18n' + a] = v;
+          el.setAttribute(a, t(v));
+        });
+      });
+    }
+  }
+
+  /* 游戏跑起来之后 HUD、结算行、飘字都是运行时写进去的，
+     字典遍历抓不到，所以英文模式下挂一个 MutationObserver 兜住。 */
+  let mo = null, guard = false;
+  function watch(on){
+    if (mo){ mo.disconnect(); mo = null }
+    if (!on) return;
+    mo = new MutationObserver(muts => {
+      if (guard || lang !== 'en') return;
+      guard = true;
+      try {
+        for (const m of muts){
+          if (m.type === 'characterData') trNode(m.target);
+          else for (const nd of m.addedNodes){
+            if (nd.nodeType === 3) trNode(nd);
+            else if (nd.nodeType === 1) apply(nd);
+          }
+        }
+      } finally { guard = false }
+    });
+    mo.observe(document.body, { childList: true, subtree: true, characterData: true });
+  }
+
+  return {
+    get lang(){ return lang },
+    isEn: () => lang === 'en',
+    t, apply,
+    set(next){
+      lang = next === 'en' ? 'en' : 'zh';
+      try { localStorage.setItem(KEY, lang) } catch(e){}
+      document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN';
+      document.title = lang === 'en'
+        ? 'Street Stall Arcade — how your money quietly disappears'
+        : '地摊小游戏模拟 · 你的钱是怎么被悄悄骗走的';
+      watch(lang === 'en');
+      apply(document.body);
+    }
+  };
+})();
 
 /* ---------------------------------------------------------------
    0. 小工具
@@ -706,7 +1165,7 @@ const Wallet = {
    --------------------------------------------------------------- */
 function toast(msg, kind = ''){
   const layer = $('#toastLayer');
-  const el = h('div', { class: 'toast ' + kind }, msg);
+  const el = h('div', { class: 'toast ' + kind }, I18N.t(msg));
   layer.append(el);
   setTimeout(() => {
     el.classList.add('out');
@@ -803,6 +1262,15 @@ const Arcade = {
   /* ---------- 路由 ---------- */
   boot(){
     Wallet.init();
+    I18N.set(I18N.lang);                       // 恢复语言 & 标题
+    const langBtn = $('#langBtn');
+    langBtn.textContent = I18N.isEn() ? '中文' : 'EN';
+    langBtn.addEventListener('click', () => {
+      I18N.set(I18N.isEn() ? 'zh' : 'en');
+      langBtn.textContent = I18N.isEn() ? '中文' : 'EN';
+      Sound.click();
+      this.route();                            // 重新渲染当前页（游戏会重新挂载）
+    });
     $('#topupBtn').addEventListener('click', () => {
       Wallet.add(200);
       Sound.click();
@@ -830,16 +1298,19 @@ const Arcade = {
 
     const app = $('#app');
     app.innerHTML = '';
+    I18N.apply(document.body);              // 顶栏 / 页脚等静态区
 
     const m = path.match(/^\/g\/([\w-]+)$/);
     if (m){
       const game = this.get(m[1]);
-      if (!game){ app.append(this.viewNotFound(m[1])); return }
+      if (!game){ app.append(this.viewNotFound(m[1])); I18N.apply(app); return }
       app.append(this.viewGame(game));
+      I18N.apply(app);
       return;
     }
-    if (path === '/docs'){ app.append(this.viewDocs()); return }
+    if (path === '/docs'){ app.append(this.viewDocs()); I18N.apply(app); return }
     app.append(this.viewLobby());
+    I18N.apply(app);
   },
 
   viewNotFound(id){
@@ -918,6 +1389,14 @@ const Arcade = {
   viewDocs(){
     const wrap = h('div', { class: 'doc' });
     wrap.innerHTML = DOC_HTML;
+    if (I18N.isEn()){
+      const note = h('div', { class: 'doc-lang-note' });
+      note.innerHTML = '<b>Developer guide — written in Chinese.</b> The API itself is plain English: '
+        + '<code>Arcade.register({...})</code>, <code>mount(root, ctx)</code>, '
+        + '<code>ctx.wallet</code>, <code>ctx.sound</code>, <code>ctx.toast</code>, <code>ctx.storage</code>. '
+        + 'Copy the code blocks — every function name and signature is exactly what you need.';
+      wrap.prepend(note);
+    }
     return wrap;
   }
 };
@@ -2435,7 +2914,7 @@ const GAME_BALLOON = (function(){
       g.font = '900 ' + Math.max(10, ph * .42) + 'px ui-sans-serif,system-ui,sans-serif';
       g.textAlign = 'center';
       g.textBaseline = 'middle';
-      g.fillText('10 币 · 20 发', px, py + ph / 2 + 1);
+      g.fillText(LX('10 币 · 20 发', '10 cr · 20 shots'), px, py + ph / 2 + 1);
       g.textAlign = 'left';
       g.textBaseline = 'alphabetic';
 
@@ -2446,9 +2925,9 @@ const GAME_BALLOON = (function(){
       g.textBaseline = 'middle';
       g.font = '900 ' + Math.max(13, Math.min(H * .046, 23)) + 'px ui-sans-serif,system-ui,sans-serif';
       g.fillStyle = 'rgba(255,214,150,.20)';
-      g.fillText('打 气 球', lx + 1.5, ly + 1.5);
+      g.fillText(LX('打 气 球', 'BALLOONS'), lx + 1.5, ly + 1.5);
       g.fillStyle = 'rgba(255,236,205,.50)';
-      g.fillText('打 气 球', lx, ly);
+      g.fillText(LX('打 气 球', 'BALLOONS'), lx, ly);
       g.restore();
       g.textAlign = 'left';
       g.textBaseline = 'alphabetic';
@@ -3193,11 +3672,11 @@ const GAME_DART = (function(){
       g.font = '900 13px ui-sans-serif,system-ui,sans-serif';
       g.textAlign = 'left';
       g.fillStyle = 'rgba(255,212,137,.92)';
-      g.fillText('射程 ' + Math.round(p.range), geo.cx + 54, geo.handY - 2);
+      g.fillText(LX('射程 ', 'RANGE ') + Math.round(p.range), geo.cx + 54, geo.handY - 2);
       g.font = '700 11px ui-sans-serif,system-ui,sans-serif';
       const vp = Math.round(p.v / (H * V_REF) * 100);
       g.fillStyle = vp >= 100 ? 'rgba(232,80,60,.85)' : 'rgba(255,196,110,.72)';
-      g.fillText('松手初速 ' + vp + '%', geo.cx + 54, geo.handY + 15);
+      g.fillText(LX('松手初速 ', 'SPEED ') + vp + '%', geo.cx + 54, geo.handY + 15);
       g.textAlign = 'left';
       g.restore();
     }
@@ -3258,7 +3737,7 @@ const GAME_DART = (function(){
       g.font = '900 13px ui-sans-serif,system-ui,sans-serif';
       g.textAlign = 'center';
       g.fillStyle = 'rgba(60,36,14,.55)';
-      g.fillText('10 币 · 8 支', geo.cx, topY + 20);
+      g.fillText(LX('10 币 · 8 支', '10 cr · 8 darts'), geo.cx, topY + 20);
       g.textAlign = 'left';
     }
 
@@ -3277,7 +3756,7 @@ const GAME_DART = (function(){
           g.font = '900 12px ui-sans-serif,system-ui,sans-serif';
           g.textAlign = 'center';
           g.fillStyle = 'rgba(203,189,165,.55)';
-          g.fillText('按住 → 甩出去 → 松手', geo.cx, geo.handY - 96);
+          g.fillText(LX('按住 → 甩出去 → 松手', 'hold → flick → release'), geo.cx, geo.handY - 96);
           g.textAlign = 'left';
         }
       }
@@ -3534,7 +4013,7 @@ const GAME_COIN = (function(){
       g.font = '900 ' + fs + 'px ui-sans-serif,system-ui,sans-serif';
       g.textAlign = 'center';
       g.fillStyle = 'rgba(255,206,130,.30)';
-      g.fillText('推 币 机', ta.x, (ta.y + tb.y) / 2 + fs * .34);
+      g.fillText(LX('推 币 机', 'COIN PUSHER'), ta.x, (ta.y + tb.y) / 2 + fs * .34);
       g.textAlign = 'left';
 
       // 侧板
