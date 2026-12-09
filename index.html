@@ -999,7 +999,7 @@ const DOC_HTML = `
   <li>所有随机数走 <code>ctx.rng</code>，将来要做"保底/出千"或固定回放，只换这一个对象就行。</li>
   <li>最佳成绩存 <code>ctx.store.set('best', n)</code>，按游戏 id 自动隔离，不会和别的摊位打架。</li>
   <li>指针事件用 <code>pointermove / pointerdown</code>，画布加 <code>touch-action:none</code>，手机上才不会跟着页面滚。</li>
-  <li>拖拽/甩投类（飞镖）：<code>pointerdown</code> 记起点，<code>pointermove</code> 累计峰值速度，<code>pointerup</code> 结算方向与射程。射程别直接用速度，而是"位移长度 × 速度系数"（速度归一化成距离），一次性把"拖多远"和"甩多快"都算进去；参考速度按画布高度归一化（<code>H × 1.5</code> px/s），写死像素数在手机上就失灵。</li>
+  <li>拖拽/甩投类（飞镖）：<code>pointerdown</code> 记起点，<code>pointermove</code> 存采样点（只留最近 140ms），<code>pointerup</code> 用"末速度"结算方向和射程。射程别直接用像素位移，而是把速度归一化成距离（<code>射程 = 最远距离 × (v / (画布高×2.6))^1.4</code>）；参考速度按画布高度归一化，写死像素数在手机上就失灵。</li>
 </ul>
 <p>想给同一个游戏做多套场景/变体（打气球就有「环形靶」和「气球墙」两个靶场），别复制一份游戏：把差异收进一个 <code>scene</code> 变量，<code>ctx.store.set('scene', s)</code> 记住选择，布局、生成、绘制各写一个分支就够了——共用同一套子弹、命中、结算逻辑，奖励表永远只有一份。</p>
 
@@ -2765,11 +2765,11 @@ const GAME_DART = (function(){
   const COST  = 10;            // 一局
   const DARTS = 8;             // 每局飞镖
   const ROWS  = [4, 3, 3];     // 10 个气球：少而大，三层错开
-  const JITTER_ANG = 0.010;    // 出手角度误差（约 0.6°）
+  const JITTER_ANG = 0.010;    // 出手角度误差（约 0.7°）
   const JITTER_POW = 0.030;    // 出手射程误差
-  const K_BASE = 0.9;          // 速度系数下限：拖多长就飞多长 × 0.9
-  const K_GAIN = 1.1;          // 速度系数的增量
-  const V_REF_K = 1.5;         // 参考手速 = 画布高度 × 1.5（px/s）→ 系数 +1.1
+  const V_REF = 2.6;           // 满射程（够到靶面最远角）对应的松手手速 = 画布高度 × 2.6 / 秒
+  const V_EXP = 1.4;           // 手速→距离的曲线指数：略陡，慢吞吞丢不出手
+  const V_WIN = 0.14;          // 只认最后 140ms 的手速（真实"末速度"）
   const TIERS = [[8, 28], [6, 10], [4, 3], [2, 1]];
   const PALETTE = ['#e8503c','#e8933a','#e3c245','#54a97e','#3f92cf','#9a6ac9','#e0708f'];
 
@@ -2812,7 +2812,7 @@ const GAME_DART = (function(){
 
     const ovTitle = h('div', { class: 'big' }, '飞 镖 扎 气 球');
     const ovBody  = h('p', {},
-      '一局 10 币、8 支飞镖。鼠标按住别松，往回一拉再快速甩出去，松手飞镖就顺着你甩的方向飞——射程 = 拖动距离 × 速度系数，拖得长、甩得猛都会飞得更远。');
+      '一局 10 币、8 支飞镖。鼠标按住别松，往回一拉再快速甩出去——飞镖顺着你甩的方向飞，远近只看松手那一刻的手速：挥得越快，飞得越远。');
     const ovBtn   = h('button', { class: 'btn-play' }, '开打 · 10 币');
     const ov      = h('div', { class: 'shoot-overlay' },
       h('div', { class: 'shoot-panel' }, ovTitle, ovBody, ovBtn));
@@ -2863,28 +2863,46 @@ const GAME_DART = (function(){
     }
 
     /* ---------------- 甩投 ---------------- */
-    // 先把"手速"归一化成沿拖动方向的一段距离：射程 = 拖动长度 × 速度系数，
-    // 系数由峰值手速给出（0.9 倍起步）。这样拖得长、甩得猛都算数，
-    // 而不是短促一抖就飞满场。
+    // 真飞镖的远近只取决于"松手那一刻的手速"：把末速度归一化成一段距离——
+    //   射程 = 手到靶面最远角的距离 × (v / (画布高 × 3))^1.4
+    // 方向仍来自起止点连线；按住时尾巴抖动不算，只取最后 140ms 的位移。
+    function pushSample(x, y, ts){
+      drag.samples.push({ t: ts, x, y });
+      while (drag.samples.length > 2 && ts - drag.samples[0].t > V_WIN) drag.samples.shift();
+    }
+    function endVelocity(){
+      const s = drag && drag.samples;
+      if (!s || s.length < 2) return 0;
+      // 只看"现在往前 140ms"里的位移：停住不动，末速度就归零
+      const now = performance.now() / 1000;
+      const win = s.filter(p => now - p.t <= V_WIN);
+      if (win.length < 2) return 0;
+      const a = win[0], b = win[win.length - 1];
+      const dt = b.t - a.t;
+      if (dt < 0.012) return 0;
+      return Math.hypot(b.x - a.x, b.y - a.y) / dt;
+    }
+    function rangeFromVel(v){
+      return Math.min(geo.reach * 2.4, geo.reach * Math.pow(v / (H * V_REF), V_EXP));
+    }
+
     function preview(){
       if (!drag) return null;
       const dx = drag.x1 - drag.x0, dy = drag.y1 - drag.y0;
       const len = Math.hypot(dx, dy);
       if (len < 2) return null;
-      // 系数只跟"这一拖里最快的那一下"有关：0.9 倍起步，甩到 1.5 倍画布高/秒就是 2 倍
-      const k = K_BASE + K_GAIN * ((drag.peak || 0) / (H * V_REF_K));
-      const range = len * k;
+      const v = endVelocity();
+      const range = rangeFromVel(v);
       const ang = Math.atan2(dy, dx);
-      return { ang, len, k, range, power: range / geo.reach };
+      return { ang, len, v, range, power: range / geo.reach };
     }
 
     function throwDart(){
       const p = preview();
-      const d = drag;
       drag = null;
-      if (!p || !d) return;
-      if (p.len < 24 || p.range < 90){
-        toast('这一下太短或太慢，飞镖掉在脚边——拖长一点、划快一点', 'warn');
+      if (!p) return;
+      if (p.range < 90){
+        toast('手速不够，飞镖直接掉在脚边——要真的「甩」出去，松手那一刻还在跑', 'warn');
         sound.lose();
         return;
       }
@@ -2898,7 +2916,7 @@ const GAME_DART = (function(){
       sound.click();
       darts.push({
         sx: geo.cx, sy: geo.handY, tx, ty, ang,
-        t: 0, dur: 0.16 + 0.14 * Math.min(1.2, p.power), trail: [], done: false
+        t: 0, dur: 0.14 + 0.16 * Math.min(1.4, p.range / geo.reach), trail: [], done: false
       });
     }
 
@@ -3165,8 +3183,9 @@ const GAME_DART = (function(){
       g.fillStyle = 'rgba(255,212,137,.92)';
       g.fillText('射程 ' + Math.round(p.range), geo.cx + 54, geo.handY - 2);
       g.font = '700 11px ui-sans-serif,system-ui,sans-serif';
-      g.fillStyle = 'rgba(255,196,110,.72)';
-      g.fillText('速度 ×' + p.k.toFixed(1), geo.cx + 54, geo.handY + 15);
+      const vp = Math.round(p.v / (H * V_REF) * 100);
+      g.fillStyle = vp >= 100 ? 'rgba(232,80,60,.85)' : 'rgba(255,196,110,.72)';
+      g.fillText('松手初速 ' + vp + '%', geo.cx + 54, geo.handY + 15);
       g.textAlign = 'left';
       g.restore();
     }
@@ -3271,27 +3290,23 @@ const GAME_DART = (function(){
       e.preventDefault();
       if (phase !== 'playing' || left <= 0) return;
       const p = toLocal(e);
-      const now = performance.now();
-      drag = { x0: p.x, y0: p.y, x1: p.x, y1: p.y, t0: now, t1: now, peak: 0 };
+      const ts = performance.now() / 1000;
+      drag = { x0: p.x, y0: p.y, x1: p.x, y1: p.y, samples: [] };
+      pushSample(p.x, p.y, ts);
       cv.setPointerCapture && cv.setPointerCapture(e.pointerId);
     }
     function onMove(e){
       if (!drag) return;
       const p = toLocal(e);
-      const now = performance.now();
-      const dtm = Math.max(0.006, (now - drag.t1) / 1000);
-      const inst = Math.hypot(p.x - drag.x1, p.y - drag.y1) / dtm;
-      if (inst > drag.peak) drag.peak = inst;
-      drag.x1 = p.x; drag.y1 = p.y; drag.t1 = now;
+      pushSample(p.x, p.y, performance.now() / 1000);
+      drag.x1 = p.x; drag.y1 = p.y;
     }
     function onUp(e){
       if (!drag) return;
       const p = toLocal(e);
-      const now = performance.now();
-      const dtm = Math.max(0.006, (now - drag.t1) / 1000);
-      const inst = Math.hypot(p.x - drag.x1, p.y - drag.y1) / dtm;
-      if (inst > drag.peak) drag.peak = inst;
-      drag.x1 = p.x; drag.y1 = p.y; drag.t1 = now;
+      // 松手这一下也记一笔：停住不动再松手，末速度就是 0，镖掉地上（跟真的一样）
+      pushSample(p.x, p.y, performance.now() / 1000);
+      drag.x1 = p.x; drag.y1 = p.y;
       throwDart();
     }
     cv.addEventListener('pointerdown', onDown);
@@ -3307,10 +3322,10 @@ const GAME_DART = (function(){
         '10 币一局、8 支飞镖。气球只有 10 个，但个个都很大——摊主把难度压在“甩”这一下上。'),
       h('ol', { class: 'rules', style: { margin: '0 0 14px', paddingLeft: '18px', color: '#b3a794', fontSize: '12.5px', lineHeight: '2' } },
         h('li', {}, '按住鼠标别松，往回一拉，再快速划出去松手——甩的方向就是飞镖的方向。'),
-        h('li', {}, '射程 = 你拖的这段距离 × 速度系数：划得越快系数越大（0.9 倍起步，甩得猛能到 2~3 倍），所以“拖得长”和“甩得快”都算数。'),
-        h('li', {}, '速度取这一拖里最快的那一下，甩完再慢慢停住松手也不会掉力；拖得又短又慢（射程不到 90）就当没甩出去。'),
-        h('li', {}, '拖拽时那条虚线就是预判落点，圈里是这一镖的大致位置——照着它调角度和射程。'),
-        h('li', {}, '每镖还有 0.6° 的角度误差和 3% 的射程误差，看着准也可能擦边。'),
+        h('li', {}, '远近只看“松手那一刻的手速”：射程 = 手到靶面最远角的距离 × (末速度 ÷ 画布高×2.6)^1.4。挥得越快飞得越远，拖得再长但松手时已经停住，镖就掉在脚边。'),
+        h('li', {}, '手速只取最后 140ms 的位移，所以别“甩完停一下再松手”；射程不到 90 算没甩出去。'),
+        h('li', {}, '拖拽时那条虚线就是预判落点，旁边实时显示“射程”和“松手初速”——照着它调角度和手速。'),
+        h('li', {}, '每镖还有 0.7° 的角度误差和 3% 的射程误差，看着准也可能擦边。'),
         h('li', {}, '8 支投完自动结算，按命中数发奖。')
       ),
       h('div', { class: 'panel-title', style: { margin: '4px 0 6px' } }, '奖 励 表'),
@@ -3358,7 +3373,7 @@ const GAME_DART = (function(){
     id: 'dart',
     name: '飞镖扎气球',
     emoji: '🎯',
-    tagline: '按住鼠标往回拉，甩出去松手——方向由起止点决定，射程 = 拖的距离 × 甩的速度。',
+    tagline: '按住鼠标往回拉，甩出去松手——方向由起止点决定，远近只看松手那一刻的手速。',
     tags: ['技巧', '手速', '概率'],
     version: '1.0.0',
     mount
