@@ -1712,6 +1712,9 @@ const GAME_BALLOON = (function(){
   const COST  = 10;      // 一局
   const SHOTS = 20;      // 每局子弹
   const DUD   = 0.30;    // 30% 概率力气不够，打不破
+  const SPREAD_K = 1.25; // 散布半径 = 气球半径 × 1.25
+  const BALLOON_REF_RF = 0.098; // 取中圈半径作为"气球半径"的基准
+  const BIAS = 1.6;      // 偏移向圆心收拢的力度，越大越贴准心
   const TIERS = [[20, 100], [18, 50], [15, 20], [10, 5]];
   const PALETTE = ['#e8503c','#e8933a','#e3c245','#54a97e','#3f92cf','#9a6ac9','#e0708f'];
 
@@ -1780,7 +1783,9 @@ const GAME_BALLOON = (function(){
       geo.baseX = W / 2;
       geo.baseY = H - 2;
       geo.gunLen = Math.min(W, H) * 0.24;
-      geo.spread = geo.R * 0.075;
+      // 散布范围以准心为圆心，半径 = 气球半径 × 1.25
+      geo.balloonRef = BALLOON_REF_RF * geo.R;
+      geo.spread = geo.balloonRef * SPREAD_K;
 
       balloons.forEach(b => {
         b.x = geo.cx + Math.cos(b.a) * b.kf * geo.R;
@@ -1792,9 +1797,9 @@ const GAME_BALLOON = (function(){
 
     function makeBalloons(){
       const rings = [
-        { kf: 0.36, n: 6,  rf: 0.088 },
-        { kf: 0.63, n: 9,  rf: 0.080 },
-        { kf: 0.88, n: 12, rf: 0.070 }
+        { kf: 0.36, n: 6,  rf: 0.108 },
+        { kf: 0.63, n: 9,  rf: 0.098 },
+        { kf: 0.88, n: 12, rf: 0.086 }
       ];
       const out = [];
       rings.forEach((ring, gi) => {
@@ -1855,7 +1860,8 @@ const GAME_BALLOON = (function(){
       const tip = gunTip();
       const dud = Math.random() < DUD;
       const offAng = Math.random() * Math.PI * 2;
-      const offMag = Math.pow(Math.random(), 0.7) * geo.spread * 1.15;
+      // 落点永远不出虚线圆：半径 = 气球半径 × 1.25，越靠圆心越密
+      const offMag = Math.pow(Math.random(), BIAS) * geo.spread;
       let tx = aim.x + Math.cos(offAng) * offMag;
       let ty = aim.y + Math.sin(offAng) * offMag;
 
@@ -2459,7 +2465,7 @@ const GAME_BALLOON = (function(){
         '环形靶场，鼠标移到哪儿，枪就指到哪儿。10 币一局 20 发。'),
       h('ol', { class: 'rules', style: { margin: '0 0 14px', paddingLeft: '18px', color: '#b3a794', fontSize: '12.5px', lineHeight: '2' } },
         h('li', {}, '点击开枪，子弹按一条直线飞出去，轨迹看得见。'),
-        h('li', {}, '每一发都会被随机吹偏，虚线圆圈就是最大偏差范围。'),
+        h('li', {}, '每一发都会被随机吹偏，落点永远在那圈虚线里——虚线半径是气球半径的 1.25 倍，越靠圆心越密。'),
         h('li', {}, '还有 30% 概率出手太轻：撞上气球也只是晃两下，不破。'),
         h('li', {}, '20 发打完自动结算，按命中数发奖。')
       ),
